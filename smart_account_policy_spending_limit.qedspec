@@ -90,7 +90,7 @@ handler reset_period : State.Active -> State.Active {
   }
 
   effect {
-    remaining := limit
+    remaining := state.limit
   }
 }
 
