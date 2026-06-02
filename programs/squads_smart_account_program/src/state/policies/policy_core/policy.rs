@@ -429,3 +429,59 @@ impl Consensus for Policy {
         self.invariant()
     }
 }
+
+// =============================================================================
+// AUDIT REPRODUCER — PolicyUpdate over-allocates (realloc size double-count)
+// =============================================================================
+// `realloc_if_needed`'s 3rd parameter is `policy_data_length`, fed into
+// `Policy::size(signers_length, policy_data_length)`. PolicyCreate passes the
+// raw `policy_specific_data_size` (correct). PolicyUpdate (settings.rs:591 +
+// :657-663) instead passes the already-total `policy_size = Policy::size(n, data)`
+// as that argument, so the account is grown to `Policy::size(n, Policy::size(n,
+// data))` — the fixed overhead is counted twice.
+//
+// This is a pure size-arithmetic CHARACTERIZATION test (realloc_if_needed itself
+// needs a live account + system program to run end-to-end). It documents the
+// over-allocation magnitude on the current tree and stays green: the call-site fix
+// lives in settings.rs and does not change the `Policy::size` formula exercised
+// here, so this test cannot observe the fix — it is validated by code review.
+//
+//   cargo test -p squads-smart-account-program realloc_oversize
+#[cfg(test)]
+mod realloc_oversize_repro {
+    use super::*;
+
+    #[test]
+    fn policy_update_double_counts_overhead() {
+        let signers = 3usize;
+        let data = 200usize; // policy-specific data length
+
+        // The size realloc_if_needed SHOULD reach:
+        let correct = Policy::size(signers, data);
+
+        // What PolicyUpdate actually requests:
+        //   policy_size = Policy::size(signers, data)              (settings.rs:591)
+        //   realloc_if_needed(.., policy_size, ..)                 (settings.rs:657-663)
+        //   -> required_size = Policy::size(signers, policy_size)  (policy.rs:97)
+        let policy_size = Policy::size(signers, data);
+        let update_requested = Policy::size(signers, policy_size);
+
+        let overhead = Policy::size(signers, 0); // the double-counted fixed header
+
+        // The buggy PolicyUpdate requests 2*overhead + data instead of overhead + data
+        // — over-allocating by exactly one fixed overhead.
+        assert!(
+            update_requested > correct,
+            "expected over-allocation; correct={correct}, requested={update_requested}"
+        );
+        assert_eq!(
+            update_requested - correct,
+            overhead,
+            "PolicyUpdate over-allocates by one fixed overhead ({overhead} B): requests \
+             Policy::size(n, Policy::size(n, data)) = {update_requested} instead of \
+             Policy::size(n, data) = {correct}. For large policies the single realloc growth \
+             can also exceed MAX_PERMITTED_DATA_INCREASE (10_240) and brick updates. \
+             Fix: pass policy_specific_data_size (not the total) at the settings.rs call site."
+        );
+    }
+}

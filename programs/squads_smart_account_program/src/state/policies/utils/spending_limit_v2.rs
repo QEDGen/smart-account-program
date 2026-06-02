@@ -406,4 +406,59 @@ mod tests {
         assert!(policy.is_active(now - 100_000).is_err()); // before start
         assert!(policy.is_active(now + 200_000).is_err()); // after expiration
     }
+
+    // =========================================================================
+    // AUDIT REPRODUCER — PolicyUpdate skips the accumulate_unused start-bump
+    // =========================================================================
+    // settings.rs PolicyCreate (lines 498-509) bumps an accumulate_unused limit's
+    // `start` to `now` when `start < now`, "to avoid unintended accumulated usage",
+    // so `to_policy_state` records `last_reset = now`. PolicyUpdate (lines 611-614)
+    // does NOT bump — `to_policy_state` records `last_reset = start` (the past
+    // value). The next `reset_if_needed(now)` then accumulates every elapsed period
+    // at once. This contrasts the two resulting states for identical intent.
+    //
+    //   cargo test -p squads-smart-account-program accumulate_retroactive
+    #[test]
+    fn repro_policy_update_accumulate_retroactive_lump() {
+        let day = 24 * 60 * 60;
+        let start = 1_000_000; // the policy's original (past) start
+        let now = start + 10 * day; // first use happens 10 periods later
+        let max_per_period = 100u64;
+        let expiration = Some(start + 365 * day);
+
+        // CREATE path: start is bumped to `now`, so last_reset == now.
+        let mut created = SpendingLimitV2 {
+            mint: Pubkey::default(),
+            time_constraints: make_time_constraints(PeriodV2::Daily, true, now, expiration),
+            quantity_constraints: make_quantity_constraints(max_per_period, 0, false),
+            usage: make_usage_state(max_per_period, now),
+        };
+        created.reset_if_needed(now);
+        assert_eq!(
+            created.usage.remaining_in_period, max_per_period,
+            "create path: only one period is available on first use"
+        );
+
+        // UPDATE path: start is NOT bumped, so last_reset == the past start.
+        let mut updated = SpendingLimitV2 {
+            mint: Pubkey::default(),
+            time_constraints: make_time_constraints(PeriodV2::Daily, true, start, expiration),
+            quantity_constraints: make_quantity_constraints(max_per_period, 0, false),
+            usage: make_usage_state(max_per_period, start),
+        };
+        updated.reset_if_needed(now);
+
+        assert_eq!(
+            updated.usage.remaining_in_period,
+            max_per_period * 11, // 100 fresh + 100 * 10 accumulated periods
+            "REPRODUCED: PolicyUpdate of an accumulate_unused limit with a past start \
+             unlocks 11 periods' worth on first use, vs 1 via the create path. The \
+             create-time start-bump (settings.rs:498-509) is missing on the update path \
+             (settings.rs:611-614)."
+        );
+        assert!(
+            updated.usage.remaining_in_period >= created.usage.remaining_in_period * 10,
+            "update path unlocks an order of magnitude more than create for identical intent"
+        );
+    }
 }

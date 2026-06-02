@@ -220,3 +220,86 @@ pub enum ProposalStatus {
     /// Proposal has been cancelled.
     Cancelled { timestamp: i64 },
 }
+
+// =============================================================================
+// AUDIT REPRODUCER — `cancel_proposal` minority veto of an Approved transaction
+// =============================================================================
+// `Proposal::cancel` (above) flips status to `Cancelled` once `cancelled.len() >=
+// threshold`, and never checks that a canceller previously approved. The
+// instruction guard (`proposal_vote.rs::validate`, Vote arm) only requires
+// status == Approved + `Permission::Vote` — NOT prior approval. So a
+// threshold-sized faction that did not approve (or actively rejected) can veto a
+// quorum-approved transaction before it executes.
+//
+// Maps to SECURITY.md "Loss of Availability / freeze a user's ability to claim
+// funds" in spirit (liveness/griefing — no theft). May be intentional (close to
+// the documented Squads cancel model); this reproduces the mechanism so intent
+// can be confirmed / pinned as an invariant.
+//
+//   cargo test -p squads-smart-account-program cancel_minority_veto
+#[cfg(test)]
+mod cancel_minority_veto_repro {
+    use super::*;
+    use anchor_lang::solana_program::program_stubs::{set_syscall_stubs, SyscallStubs};
+    use std::sync::Once;
+
+    struct FixedClock;
+    impl SyscallStubs for FixedClock {
+        fn sol_get_clock_sysvar(&self, var_addr: *mut u8) -> u64 {
+            let clock = Clock {
+                slot: 1,
+                epoch_start_timestamp: 0,
+                epoch: 0,
+                leader_schedule_epoch: 0,
+                unix_timestamp: 1_700_000_000,
+            };
+            unsafe {
+                *(var_addr as *mut Clock) = clock;
+            }
+            0
+        }
+    }
+    static CLOCK_STUB: Once = Once::new();
+    fn ensure_clock() {
+        CLOCK_STUB.call_once(|| {
+            set_syscall_stubs(Box::new(FixedClock));
+        });
+    }
+
+    #[test]
+    fn cancel_minority_veto_non_approvers_can_cancel_approved() {
+        ensure_clock();
+        let threshold = 2usize;
+
+        // A proposal the multisig has APPROVED (approvers a1, a2 reached threshold).
+        let a1 = Pubkey::new_unique();
+        let a2 = Pubkey::new_unique();
+        let mut proposal = Proposal {
+            settings: Pubkey::new_unique(),
+            transaction_index: 1,
+            rent_collector: Pubkey::new_unique(),
+            status: ProposalStatus::Approved {
+                timestamp: 1_699_000_000,
+            },
+            bump: 255,
+            approved: vec![a1, a2],
+            rejected: vec![],
+            cancelled: vec![],
+        };
+
+        // A DIFFERENT faction (neither of whom approved) cancels it.
+        let c1 = Pubkey::new_unique();
+        let c2 = Pubkey::new_unique();
+        assert!(!proposal.approved.contains(&c1) && !proposal.approved.contains(&c2));
+
+        proposal.cancel(c1, threshold).unwrap();
+        proposal.cancel(c2, threshold).unwrap();
+
+        assert!(
+            matches!(proposal.status, ProposalStatus::Cancelled { .. }),
+            "REPRODUCED: a threshold-sized faction of NON-approvers cancelled a \
+             quorum-approved transaction. `Proposal::cancel` never checks that a \
+             canceller previously approved."
+        );
+    }
+}
