@@ -411,3 +411,9 @@ mod tests {
 #[cfg(kani)]
 #[path = "kani_gen_spending.rs"]
 mod kani_gen_spending;
+
+// F — reset_if_needed panic-freedom (generated from
+// smart_account_spending_limit_reset.qedspec, pragma kani_panic_free).
+#[cfg(kani)]
+#[path = "kani_gen_reset.rs"]
+mod kani_gen_reset;
