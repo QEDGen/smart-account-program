@@ -1,0 +1,143 @@
+// Squads Smart Account — Settings Well-Formedness (class C)
+//
+// Formalizes the invariant the program hand-writes as `Settings::invariant()`
+// (state/settings.rs:189-247) and calls "at the end of every instruction that
+// modifies a Settings account". This is a PRESERVE property (the code enforces
+// it via the `settings.invariant()?` call), so a green result RECONFIRMS
+// Certora's P-06 — it is a warm-up / methodology check, not a finding.
+//
+// SCOPE (v1 — impl-Kani wiring de-risk): the two SCALAR mutators only —
+// `change_threshold` and `set_time_lock`, both reached via the
+// `_as_authority` program entrypoints. Both share the Anchor accounts struct
+// `ExecuteSettingsTransactionAsAuthority` and take a `{New}Args` struct.
+// The signers-Vec conjuncts (no duplicates, permission mask < 8, num_voters>0
+// as a COUNT over the signers list) need the add/remove-signer handlers plus
+// count-by-predicate quantifiers — deferred to v2.
+//
+// Faithful to (reviewed commit 80bf1f7):
+//   - state/settings.rs:189-247  Settings::invariant()  (the conjuncts)
+//   - instructions/authority_settings_transaction_execute.rs:179-240
+//       change_threshold / set_time_lock: set field, invalidate_prior_txns,
+//       then `invariant()?` — the guard is the invariant call itself.
+
+spec SmartAccountSettingsWellFormed
+
+const MAX_TIME_LOCK = 7776000   // 3 * 30 * 24 * 60 * 60  (settings.rs:19)
+
+type State
+  | Uninitialized
+  | Active of {
+      // The controlling authority. The `_as_authority` handlers gate on
+      // `settings_authority.key() == settings.settings_authority`
+      // (validate(), authority_settings_transaction_execute.rs:73-81); binding
+      // the `auth` name to this field lowers to Anchor `has_one`.
+      settings_authority      : Pubkey,
+      // `threshold <= num_voters` is the anti-lockout invariant. `num_voters`
+      // is the count of signers holding the Vote permission; the two scalar
+      // mutators here never touch the signer set, so it is a symbolic constant
+      // across their transitions.
+      threshold               : U16,
+      num_voters              : U16,
+      time_lock               : U32,
+      transaction_index       : U64,
+      stale_transaction_index : U64,
+    }
+
+type Error
+  | InvalidThreshold
+  | TimeLockExceedsMaxAllowed
+
+/// Base case: establish an invariant-satisfying Settings. Models the initial
+/// write in `create_smart_account`; impl-Kani for this handler would target
+/// that (heavier) entrypoint, so v1 leaves it without an `ensures` and lets
+/// the spec-model / Lean base case carry it.
+handler initialize_settings (authority : Pubkey) (threshold : U16) (num_voters : U16) (time_lock : U32)
+    : State.Uninitialized -> State.Active {
+  permissionless
+
+  accounts {
+    payer : signer, writable
+  }
+
+  requires threshold > 0 else InvalidThreshold
+  requires threshold <= num_voters else InvalidThreshold
+  requires time_lock <= MAX_TIME_LOCK else TimeLockExceedsMaxAllowed
+
+  effect {
+    settings_authority      := authority
+    threshold               := threshold
+    num_voters              := num_voters
+    time_lock               := time_lock
+    transaction_index       := 0
+    stale_transaction_index := 0
+  }
+}
+
+/// Change the signing threshold (controlled smart account). The real handler
+/// sets `threshold` unconditionally, then `invalidate_prior_transactions()`
+/// (stale := transaction_index), then `invariant()?` — which rejects unless
+/// `0 < threshold <= num_voters`. Modeled as the effective precondition for
+/// success.
+handler change_threshold_as_authority (new_threshold : U16)
+    : State.Active -> State.Active {
+  auth settings_authority
+
+  accounts {
+    settings           : writable
+    settings_authority : signer
+  }
+
+  requires new_threshold > 0 else InvalidThreshold
+  requires new_threshold <= state.num_voters else InvalidThreshold
+
+  modifies [threshold, stale_transaction_index]
+
+  effect {
+    threshold               := new_threshold
+    stale_transaction_index := state.transaction_index
+  }
+
+  ensures state.threshold > 0
+      and state.threshold <= state.num_voters
+      and state.stale_transaction_index <= state.transaction_index
+}
+
+/// Set the time lock (controlled smart account). Same shape: set field,
+/// invalidate prior transactions, then `invariant()?` bounds it by
+/// MAX_TIME_LOCK.
+handler set_time_lock_as_authority (new_time_lock : U32)
+    : State.Active -> State.Active {
+  auth settings_authority
+
+  accounts {
+    settings           : writable
+    settings_authority : signer
+  }
+
+  requires new_time_lock <= MAX_TIME_LOCK else TimeLockExceedsMaxAllowed
+
+  modifies [time_lock, stale_transaction_index]
+
+  effect {
+    time_lock               := new_time_lock
+    stale_transaction_index := state.transaction_index
+  }
+
+  ensures state.time_lock <= MAX_TIME_LOCK
+      and state.stale_transaction_index <= state.transaction_index
+}
+
+// The crown-jewel well-formedness invariant, preserved by every mutator.
+// `threshold <= num_voters` (with threshold > 0) is the anti-lockout guard;
+// `time_lock <= MAX_TIME_LOCK` is anti-brick; `stale <= transaction_index`
+// keeps the staleness pointer sane.
+property well_formed :
+  state.threshold > 0
+  and state.threshold <= state.num_voters
+  and state.time_lock <= MAX_TIME_LOCK
+  and state.stale_transaction_index <= state.transaction_index
+  preserved_by all
+
+cover threshold_path [initialize_settings, change_threshold_as_authority]
+cover timelock_path  [initialize_settings, set_time_lock_as_authority]
+cover mixed_path     [initialize_settings, change_threshold_as_authority, set_time_lock_as_authority]

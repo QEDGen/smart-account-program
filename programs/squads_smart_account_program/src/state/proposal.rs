@@ -303,3 +303,80 @@ mod cancel_minority_veto_repro {
         );
     }
 }
+
+// =============================================================================
+// A4 — approve threshold soundness (Kani). `Proposal::approve` sets status to
+// `Approved` only when `approved.len() >= threshold`. Verifies the REAL
+// `Proposal::approve` against a symbolic proposal: post-approve,
+// status == Approved  ⟹  approved.len() >= threshold. Preserve property
+// (reconfirms Certora P-10 `invariant_proposal_active`) — expected GREEN.
+//
+//   cargo kani -Z stubbing --harness \
+//     state::proposal::approve_kani::approve_sets_approved_only_at_threshold \
+//     --no-default-features --features no-entrypoint
+// =============================================================================
+#[cfg(kani)]
+mod approve_kani {
+    use super::*;
+    use anchor_lang::solana_program::program_error::ProgramError;
+    #[allow(unused_imports)]
+    use anchor_lang::solana_program::sysvar::Sysvar;
+
+    fn stub_clock_get() -> core::result::Result<Clock, ProgramError> {
+        Ok(Clock {
+            slot: 1,
+            epoch_start_timestamp: 0,
+            epoch: 0,
+            leader_schedule_epoch: 0,
+            unix_timestamp: 1_700_000_000,
+        })
+    }
+
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn approve_sets_approved_only_at_threshold() {
+        // Symbolic prior-approval count over sorted distinct keys, + threshold.
+        let n: usize = kani::any();
+        kani::assume(n <= 3);
+        let keys = [
+            Pubkey::new_from_array([1u8; 32]),
+            Pubkey::new_from_array([2u8; 32]),
+            Pubkey::new_from_array([3u8; 32]),
+        ];
+        let mut approved = Vec::with_capacity(3);
+        let mut i = 0;
+        while i < n {
+            approved.push(keys[i]);
+            i += 1;
+        }
+        let threshold: usize = kani::any();
+        kani::assume(threshold >= 1 && threshold <= 4);
+
+        // A signer NOT already approved (distinct, sorts last) → it inserts.
+        let signer = Pubkey::new_from_array([9u8; 32]);
+
+        let mut p = Proposal {
+            settings: Pubkey::new_from_array([0u8; 32]),
+            transaction_index: 0,
+            rent_collector: Pubkey::new_from_array([0u8; 32]),
+            status: ProposalStatus::Active { timestamp: 0 }, // not yet Approved
+            bump: 0,
+            approved,
+            rejected: Vec::new(),
+            cancelled: Vec::new(),
+        };
+
+        let res = p.approve(signer, threshold);
+        if res.is_ok() {
+            // Threshold soundness: status flips to Approved ONLY when the
+            // approval count actually reached the threshold.
+            if matches!(p.status, ProposalStatus::Approved { .. }) {
+                assert!(
+                    p.approved.len() >= threshold,
+                    "status == Approved implies approved.len() >= threshold"
+                );
+            }
+        }
+    }
+}

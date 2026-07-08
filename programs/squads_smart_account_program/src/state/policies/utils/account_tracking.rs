@@ -391,3 +391,146 @@ mod inverted_delegation_repro {
         );
     }
 }
+
+// =============================================================================
+// Class D — spending-limit conservation (delegation). IMPL-TARGETED KANI.
+//
+// Symbolic generalization of the `#[cfg(test)]` reproducer above: for ANY
+// delegation increase (delta > 0) with token balance unchanged, the REAL
+// `Balances::evaluate_balance_changes` must debit the increase from
+// `remaining_in_period`. The inverted guard at ~line 180
+// (`require_gte!(post_delegate.1, tracked_delegate.1)`) lets the increase pass
+// undebited, so Kani refutes the conservation assert — counterexample: any
+// delta > 0.
+//
+// Run:  cargo kani -Z stubbing --harness \
+//         state::policies::utils::account_tracking::d_kani::delegation_increase_must_be_debited \
+//         --no-default-features --features no-entrypoint
+//
+// Reuses the proven `SplTokenAccount` + `Pack` construction; Clock is supplied
+// via `#[kani::stub]` (the cfg(test) path uses runtime `set_syscall_stubs`).
+// =============================================================================
+#[cfg(kani)]
+mod d_kani {
+    use super::{Balances, TrackedExecutingAccount, TrackedTokenAccount};
+    use crate::state::policies::utils::spending_limit_v2::{
+        PeriodV2, QuantityConstraints, SpendingLimitV2, TimeConstraints, UsageState,
+    };
+    use anchor_lang::prelude::*;
+    use anchor_lang::solana_program::program_error::ProgramError;
+    use anchor_lang::solana_program::program_option::COption;
+    use anchor_lang::solana_program::program_pack::Pack;
+    use anchor_lang::solana_program::sysvar::Sysvar;
+    use anchor_spl::token::spl_token::{
+        self,
+        state::{Account as SplTokenAccount, AccountState},
+    };
+
+    fn stub_clock_get() -> core::result::Result<Clock, ProgramError> {
+        Ok(Clock {
+            slot: 1,
+            epoch_start_timestamp: 0,
+            epoch: 0,
+            leader_schedule_epoch: 0,
+            unix_timestamp: 1_700_000_000,
+        })
+    }
+
+    fn packed_token_account(
+        mint: Pubkey,
+        owner: Pubkey,
+        amount: u64,
+        delegate: Pubkey,
+        delegated_amount: u64,
+    ) -> Vec<u8> {
+        let mut acct = SplTokenAccount::default();
+        acct.mint = mint;
+        acct.owner = owner;
+        acct.amount = amount;
+        acct.state = AccountState::Initialized;
+        acct.delegate = COption::Some(delegate);
+        acct.delegated_amount = delegated_amount;
+        let mut data = vec![0u8; SplTokenAccount::LEN];
+        acct.pack_into_slice(&mut data);
+        data
+    }
+
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn delegation_increase_must_be_debited() {
+        let delta: u64 = kani::any();
+        kani::assume(delta > 0); // delegate granted more allowance
+        let pre_delegated: u64 = 0;
+        let post_delegated: u64 = delta;
+
+        let mint = Pubkey::new_from_array([1u8; 32]);
+        let smart_account = Pubkey::new_from_array([2u8; 32]); // exec PDA == token owner
+        let delegate = Pubkey::new_from_array([3u8; 32]);
+        let token_program = spl_token::ID;
+        let system = anchor_lang::solana_program::system_program::ID;
+
+        // Executing (vault) account — lamports unchanged, so the SOL check passes.
+        let exec_key = smart_account;
+        let mut exec_lamports = 1_000_000_000u64;
+        let mut exec_data: Vec<u8> = Vec::new();
+        let exec_info = AccountInfo::new(
+            &exec_key, false, false, &mut exec_lamports, exec_data.as_mut_slice(), &system,
+            false, 0,
+        );
+
+        // Token account — POST state: balance unchanged, delegated_amount grew.
+        let tok_key = Pubkey::new_from_array([9u8; 32]);
+        let mut tok_lamports = 2_039_280u64;
+        let mut tok_data = packed_token_account(mint, smart_account, 1_000, delegate, post_delegated);
+        let tok_info = AccountInfo::new(
+            &tok_key, false, true, &mut tok_lamports, tok_data.as_mut_slice(), &token_program,
+            false, 0,
+        );
+
+        let balances = Balances {
+            executing_account: TrackedExecutingAccount {
+                account: &exec_info,
+                lamports: 1_000_000_000,
+            },
+            token_accounts: vec![TrackedTokenAccount {
+                account: &tok_info,
+                balance: 1_000, // pre balance == post balance (no direct spend)
+                delegate: Some((delegate, pre_delegated)),
+                authority: smart_account,
+            }],
+        };
+
+        let mut limits = vec![SpendingLimitV2 {
+            mint,
+            time_constraints: TimeConstraints {
+                start: 0,
+                expiration: None,
+                period: PeriodV2::Monthly,
+                accumulate_unused: false,
+            },
+            quantity_constraints: QuantityConstraints {
+                max_per_period: 1_000_000,
+                max_per_use: 0,
+                enforce_exact_quantity: false,
+            },
+            usage: UsageState {
+                remaining_in_period: 1_000_000,
+                last_reset: 0,
+            },
+        }];
+
+        let before = limits[0].remaining_in_period();
+        let result = balances.evaluate_balance_changes(&mut limits);
+
+        if result.is_ok() {
+            let after = limits[0].remaining_in_period();
+            let debited = before - after; // remaining only ever decreases
+            let delegation_increase = post_delegated - pre_delegated; // == delta
+            assert!(
+                delegation_increase <= debited,
+                "delegation increase not debited from remaining_in_period (conservation violated)"
+            );
+        }
+    }
+}
