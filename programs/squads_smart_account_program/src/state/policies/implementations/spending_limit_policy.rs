@@ -419,3 +419,11 @@ impl SpendingLimitPolicy {
         }
     }
 }
+
+// Finding C (async execute skips the SpendingLimit destination allowlist) —
+// QEDGen impl-Kani proof that `validate_payload` is a SOUND allowlist gate.
+// Generated from smart_account_spending_limit_allowlist.qedspec; only the
+// method call is agent-filled. See formal_verification/VERIFICATION.md.
+#[cfg(kani)]
+#[path = "kani_gen_allowlist.rs"]
+mod kani_gen_allowlist;

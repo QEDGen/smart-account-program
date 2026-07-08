@@ -36,6 +36,8 @@ mod utils;
 mod kani_c_settings; // <- smart_account_settings_mirror.qedspec (2 proofs)
 #[cfg(kani)]
 mod kani_proposal; //   <- smart_account_proposal_approve.qedspec (1 proof)
+#[cfg(kani)]
+mod kani_proposal_consensus; // <- smart_account_proposal_consensus.qedspec (A4/reject/cancel — 3 proofs)
 
 #[cfg(not(feature = "no-entrypoint"))]
 security_txt! {
