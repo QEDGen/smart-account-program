@@ -24,13 +24,9 @@
 // ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ---- ----
 #![cfg(kani)]
 use super::*;
-// `SpendingLimitV2` & co. live in the private `policies::utils` module and
-// `PolicyTrait`/`PolicyExecutionContext` in `policy_core` — reachable by
-// absolute path from within `policies` (this harness's placement).
-use crate::state::policies::utils::spending_limit_v2::{
-    PeriodV2, QuantityConstraints, SpendingLimitV2, TimeConstraints, UsageState,
-};
-use crate::state::policies::policy_core::traits::{PolicyExecutionContext, PolicyTrait};
+#[allow(unused_imports)]
+use crate::state::policies::utils::spending_limit_v2::*;
+use crate::state::policies::policy_core::traits::*;
 
 // ============================================================================
 // Impl-targeted ensures-preservation proofs (brownfield state-struct)
