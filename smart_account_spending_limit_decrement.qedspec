@@ -1,0 +1,28 @@
+spec SpendingLimitDecrement
+pragma state_struct = SpendingLimitV2
+pragma state_module = state::policies::utils::spending_limit_v2
+pragma state_invariant = none
+
+type PeriodV2
+  | OneTime
+  | Daily
+  | Weekly
+  | Monthly
+
+type TimeConstraints = { start : I64, expiration : Option I64, period : PeriodV2, accumulate_unused : Bool }
+type QuantityConstraints = { max_per_period : U64, max_per_use : U64, enforce_exact_quantity : Bool }
+type UsageState = { remaining_in_period : U64, last_reset : I64 }
+
+state {
+  mint                 : Pubkey,
+  time_constraints     : TimeConstraints,
+  quantity_constraints : QuantityConstraints,
+  usage                : UsageState,
+}
+
+handler decrement (amount : U64) {
+  requires amount <= state.usage.remaining_in_period else Overflow
+  modifies [usage]
+  effect { usage.remaining_in_period := state.usage.remaining_in_period - amount }
+  ensures state.usage.remaining_in_period == old(state.usage.remaining_in_period) - amount
+}
