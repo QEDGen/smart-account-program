@@ -1,0 +1,24 @@
+spec ProposalApproveDedup
+pragma state_struct = Proposal
+pragma state_invariant = none
+pragma kani_stub_clock = clock
+pragma kani_reject = on
+// A5a — no double approval: approve() must REJECT a signer already in the
+// approved set (real `Proposal::approve` binary_search → AlreadyApproved). The
+// reject harness assumes the `requires` is violated (signer IS already
+// approved) and asserts approve returns Err.
+type ProposalStatus
+  | Draft of { timestamp : I64 }
+  | Active of { timestamp : I64 }
+  | Approved of { timestamp : I64 }
+type Error | AlreadyApproved
+state {
+  settings : Pubkey, transaction_index : U64, rent_collector : Pubkey,
+  status : ProposalStatus, bump : U8,
+  approved : Vec Pubkey, rejected : Vec Pubkey, cancelled : Vec Pubkey,
+}
+handler approve (signer : Pubkey) (threshold : U64) {
+  requires not contains(state.approved, signer) else AlreadyApproved
+  modifies [approved, rejected]
+  ensures contains(state.approved, signer)
+}

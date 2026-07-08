@@ -1,6 +1,6 @@
 # Smart Account — QEDGen impl-Kani verification
 
-Seven properties, each fully generated from a `.qedspec` (State-driven symbolic
+Eight properties (nine proofs), each fully generated from a `.qedspec` (State-driven symbolic
 construction; only the effect / method call is agent-filled) and verified with
 `cargo kani` against the real program. Uses the #182 Solana Kani abstraction
 library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
@@ -9,6 +9,7 @@ library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
 |---|---|---|---|---|
 | **C** Settings well-formedness | `smart_account_settings_mirror.qedspec` | `src/kani_c_settings.rs` | `verify_set_time_lock_…`, `verify_change_threshold_…` | ✅ SUCCESSFUL |
 | **A5b** Proposal vote-exclusivity | `smart_account_proposal_approve.qedspec` | `src/kani_proposal.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
+| **A5a** No double approval (guard-enforcement) | `smart_account_proposal_dedup.qedspec` | `src/kani_proposal_dedup.rs` | `verify_approve_rejects`, `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL |
 | **A4** Approve threshold soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
 | **Reject** Reject cutoff soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_reject_impl_ensures_0` | ✅ SUCCESSFUL |
 | **Cancel** Cancel threshold soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_cancel_impl_ensures_0` | ✅ SUCCESSFUL |
@@ -49,6 +50,9 @@ DSL builtins.
     cargo kani --harness kani_proposal_consensus::verify_cancel_impl_ensures_0 --features no-entrypoint -Z stubbing
     cargo kani --harness verify_decrement_impl_ensures_0 --features no-entrypoint -Z stubbing
     cargo kani --harness verify_validate_dest_impl_ensures_0 --features no-entrypoint -Z stubbing
+    # A5a — guard-enforcement (reject) + ensures, module-qualified:
+    cargo kani --harness kani_proposal_dedup::verify_approve_rejects --features no-entrypoint -Z stubbing
+    cargo kani --harness kani_proposal_dedup::verify_approve_impl_ensures_0 --features no-entrypoint -Z stubbing
 
 ## Regenerate a harness scaffold from its spec
 
