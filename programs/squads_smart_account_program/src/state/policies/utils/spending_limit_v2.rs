@@ -407,3 +407,7 @@ mod tests {
         assert!(policy.is_active(now + 200_000).is_err()); // after expiration
     }
 }
+
+#[cfg(kani)]
+#[path = "kani_gen_spending.rs"]
+mod kani_gen_spending;
