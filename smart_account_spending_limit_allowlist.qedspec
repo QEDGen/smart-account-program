@@ -2,6 +2,12 @@ spec SpendingLimitAllowlist
 pragma state_struct = SpendingLimitPolicy
 pragma state_module = state::policies::implementations::spending_limit_policy
 pragma state_invariant = none
+// #183/G17b: the State mirrors types from two private sibling modules
+// (SpendingLimitV2 & co. in policies::utils; PolicyTrait/PolicyExecutionContext
+// in policy_core) that `use super::*` can't reach — name them here so the
+// generated harness resolves without hand-added imports.
+pragma harness_use = crate::state::policies::utils::spending_limit_v2::*
+pragma harness_use = crate::state::policies::policy_core::traits::*
 // Finding C (async execute skips the SpendingLimit destination allowlist).
 // The allowlist gate `SpendingLimitPolicy::validate_payload` is pure over
 // (self, payload) — no AccountInfo/CPI — so it is Kani-tractable directly.
