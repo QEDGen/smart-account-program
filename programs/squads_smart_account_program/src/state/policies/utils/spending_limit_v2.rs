@@ -462,3 +462,95 @@ mod tests {
         );
     }
 }
+
+// =============================================================================
+// F — arithmetic safety (Kani). SpendingLimitV2 accounting must not panic.
+//   cargo kani -Z stubbing --no-default-features --features no-entrypoint \
+//     --harness decrement_safe_under_precondition \
+//     --harness reset_if_needed_panic_free
+// =============================================================================
+#[cfg(kani)]
+mod arithmetic_kani {
+    use super::*;
+    use anchor_lang::prelude::Pubkey;
+
+    fn base_limit(period: PeriodV2, accumulate: bool, remaining: u64, last_reset: i64) -> SpendingLimitV2 {
+        SpendingLimitV2 {
+            mint: Pubkey::new_from_array([0u8; 32]),
+            time_constraints: TimeConstraints {
+                start: 0,
+                expiration: None,
+                period,
+                accumulate_unused: accumulate,
+            },
+            quantity_constraints: QuantityConstraints {
+                max_per_period: 1_000, // non-zero → invariant() ok
+                max_per_use: 0,
+                enforce_exact_quantity: false,
+            },
+            usage: UsageState {
+                remaining_in_period: remaining,
+                last_reset,
+            },
+        }
+    }
+
+    /// `decrement` is `checked_sub().unwrap()`; safe exactly under its caller's
+    /// precondition `amount <= remaining` (`check_amount`). Green.
+    #[kani::proof]
+    fn decrement_safe_under_precondition() {
+        let remaining: u64 = kani::any();
+        let amount: u64 = kani::any();
+        kani::assume(amount <= remaining);
+        let mut s = base_limit(PeriodV2::Monthly, false, remaining, 0);
+        s.decrement(amount);
+        assert!(s.usage.remaining_in_period == remaining - amount);
+    }
+
+    /// `reset_if_needed` must not panic on a VALID (invariant-passing) limit.
+    /// `period` is symbolic (incl. `Custom(c)`); timestamps bounded to realistic
+    /// values so any panic Kani finds is a genuine one (not a year-2^63 overflow).
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn reset_if_needed_panic_free() {
+        // Symbolic period, non-accumulate (isolates reset_if_needed's own math).
+        let tag: u8 = kani::any();
+        kani::assume(tag <= 4);
+        let c: i64 = kani::any();
+        kani::assume(c >= 0 && c <= 1_000_000_000); // a plausible custom period (secs)
+        let period = match tag {
+            0 => PeriodV2::OneTime,
+            1 => PeriodV2::Daily,
+            2 => PeriodV2::Weekly,
+            3 => PeriodV2::Monthly,
+            _ => PeriodV2::Custom(c),
+        };
+        let last_reset: i64 = kani::any();
+        kani::assume(last_reset >= 0 && last_reset <= 4_000_000_000);
+        let remaining: u64 = kani::any();
+        kani::assume(remaining <= 1_000);
+
+        let mut s = base_limit(period, false, remaining, last_reset);
+        kani::assume(s.invariant().is_ok()); // valid pre-state
+
+        let now: i64 = kani::any();
+        kani::assume(now >= last_reset && now <= 8_000_000_000);
+        // Kani checks reset_if_needed for div-by-zero / overflow / unwrap-None panics.
+        s.reset_if_needed(now);
+    }
+
+    /// The invariant is load-bearing for `reset_if_needed`'s arithmetic
+    /// safety: a `Custom(0)` period would make `checked_div(reset_period)`
+    /// panic, so `invariant()` rejects it (`seconds > 0`, line 268-274).
+    /// This is why `reset_if_needed_panic_free` (which assumes a valid limit)
+    /// is sound. Green.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn invariant_rejects_zero_custom_period() {
+        let s = base_limit(PeriodV2::Custom(0), false, 500, 0);
+        assert!(
+            s.invariant().is_err(),
+            "a zero-length Custom period must be rejected (guards reset_if_needed's div)"
+        );
+    }
+}

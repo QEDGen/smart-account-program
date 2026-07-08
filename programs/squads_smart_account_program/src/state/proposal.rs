@@ -380,3 +380,166 @@ mod approve_kani {
         }
     }
 }
+
+// =============================================================================
+// Consensus voting-registration core (Kani). Reconfirms Certora P-10
+// (invariant_proposal_active / _rejected) over the REAL `Proposal` methods:
+// reject/cancel are threshold-sound, and voting is dedup'd + exclusive.
+// Expected GREEN.
+//
+//   cargo kani -Z stubbing --no-default-features --features no-entrypoint \
+//     --harness reject_sets_rejected_only_at_cutoff \
+//     --harness cancel_sets_cancelled_only_at_threshold \
+//     --harness approve_rejects_duplicate \
+//     --harness approve_clears_prior_rejection
+// =============================================================================
+#[cfg(kani)]
+mod proposal_consensus_kani {
+    use super::*;
+    use anchor_lang::solana_program::program_error::ProgramError;
+    #[allow(unused_imports)]
+    use anchor_lang::solana_program::sysvar::Sysvar;
+
+    fn stub_clock_get() -> core::result::Result<Clock, ProgramError> {
+        Ok(Clock {
+            slot: 1,
+            epoch_start_timestamp: 0,
+            epoch: 0,
+            leader_schedule_epoch: 0,
+            unix_timestamp: 1_700_000_000,
+        })
+    }
+
+    fn base_proposal(
+        status: ProposalStatus,
+        approved: Vec<Pubkey>,
+        rejected: Vec<Pubkey>,
+        cancelled: Vec<Pubkey>,
+    ) -> Proposal {
+        Proposal {
+            settings: Pubkey::new_from_array([0u8; 32]),
+            transaction_index: 0,
+            rent_collector: Pubkey::new_from_array([0u8; 32]),
+            status,
+            bump: 0,
+            approved,
+            rejected,
+            cancelled,
+        }
+    }
+
+    /// A sorted, distinct prefix of length `n` (≤ 3) — a valid `binary_search`
+    /// input, so a distinct `[9; 32]` signer sorts last and inserts.
+    fn sorted_prefix(n: usize) -> Vec<Pubkey> {
+        let keys = [
+            Pubkey::new_from_array([1u8; 32]),
+            Pubkey::new_from_array([2u8; 32]),
+            Pubkey::new_from_array([3u8; 32]),
+        ];
+        let mut v = Vec::with_capacity(3);
+        let mut i = 0;
+        while i < n {
+            v.push(keys[i]);
+            i += 1;
+        }
+        v
+    }
+
+    /// Reject soundness: status flips to `Rejected` only at the cutoff.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn reject_sets_rejected_only_at_cutoff() {
+        let n: usize = kani::any();
+        kani::assume(n <= 3);
+        let cutoff: usize = kani::any();
+        kani::assume(cutoff >= 1 && cutoff <= 4);
+        let signer = Pubkey::new_from_array([9u8; 32]);
+        let mut p = base_proposal(
+            ProposalStatus::Active { timestamp: 0 },
+            Vec::new(),
+            sorted_prefix(n),
+            Vec::new(),
+        );
+        let res = p.reject(signer, cutoff);
+        if res.is_ok() && matches!(p.status, ProposalStatus::Rejected { .. }) {
+            assert!(
+                p.rejected.len() >= cutoff,
+                "status == Rejected implies rejected.len() >= cutoff"
+            );
+        }
+    }
+
+    /// Cancel soundness: status flips to `Cancelled` only at the threshold.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn cancel_sets_cancelled_only_at_threshold() {
+        let n: usize = kani::any();
+        kani::assume(n <= 3);
+        let threshold: usize = kani::any();
+        kani::assume(threshold >= 1 && threshold <= 4);
+        let signer = Pubkey::new_from_array([9u8; 32]);
+        let mut p = base_proposal(
+            ProposalStatus::Approved { timestamp: 0 },
+            Vec::new(),
+            Vec::new(),
+            sorted_prefix(n),
+        );
+        let res = p.cancel(signer, threshold);
+        if res.is_ok() && matches!(p.status, ProposalStatus::Cancelled { .. }) {
+            assert!(
+                p.cancelled.len() >= threshold,
+                "status == Cancelled implies cancelled.len() >= threshold"
+            );
+        }
+    }
+
+    /// A5a — no double approval: re-approving an already-approved signer errors
+    /// and leaves the approved set unchanged.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn approve_rejects_duplicate() {
+        let signer = Pubkey::new_from_array([2u8; 32]);
+        // `signer` is already present (sorted: [1] < [2]).
+        let approved = vec![Pubkey::new_from_array([1u8; 32]), signer];
+        let mut p = base_proposal(
+            ProposalStatus::Active { timestamp: 0 },
+            approved,
+            Vec::new(),
+            Vec::new(),
+        );
+        let before = p.approved.len();
+        let res = p.approve(signer, 99);
+        assert!(res.is_err(), "re-approving an already-approved signer must error");
+        assert!(
+            p.approved.len() == before,
+            "a rejected duplicate must not change the approved set"
+        );
+    }
+
+    /// A5b — vote exclusivity: approving clears a prior rejection (a signer is
+    /// never counted in both `approved` and `rejected`).
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn approve_clears_prior_rejection() {
+        let signer = Pubkey::new_from_array([9u8; 32]);
+        let mut p = base_proposal(
+            ProposalStatus::Active { timestamp: 0 },
+            Vec::new(),
+            vec![signer],
+            Vec::new(),
+        );
+        // High threshold so the status doesn't flip — isolate the exclusivity effect.
+        let res = p.approve(signer, 99);
+        if res.is_ok() {
+            assert!(p.approved.contains(&signer), "approve records the approval");
+            assert!(
+                !p.rejected.contains(&signer),
+                "approve clears the prior rejection (no double-vote)"
+            );
+        }
+    }
+}
