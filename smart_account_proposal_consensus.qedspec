@@ -1,0 +1,39 @@
+spec ProposalConsensusThreshold
+pragma state_struct = Proposal
+pragma state_invariant = none
+pragma kani_stub_clock = clock
+// Threshold-soundness of the three vote-registration methods (Certora P-10
+// reconfirmation over the REAL `Proposal::{approve,reject,cancel}`): a status
+// transition to a terminal vote state happens ONLY once the corresponding
+// vote count reaches its threshold/cutoff. Each `requires` pins the pre-state
+// status to a NON-terminal value, excluding the unreachable "already flipped
+// below threshold" state (the real methods never re-check status before
+// flipping, so an unconstrained Approved/Rejected/Cancelled pre-state would be
+// a spurious counterexample). Exercises `is .Variant` + `len(coll)`.
+type ProposalStatus
+  | Draft of { timestamp : I64 }
+  | Active of { timestamp : I64 }
+  | Rejected of { timestamp : I64 }
+  | Approved of { timestamp : I64 }
+  | Cancelled of { timestamp : I64 }
+type Error | NotActive | NotApproved
+state {
+  settings : Pubkey, transaction_index : U64, rent_collector : Pubkey,
+  status : ProposalStatus, bump : U8,
+  approved : Vec Pubkey, rejected : Vec Pubkey, cancelled : Vec Pubkey,
+}
+handler approve (signer : Pubkey) (threshold : U64) {
+  requires state.status is .Active else NotActive
+  modifies [status, approved, rejected]
+  ensures (state.status is .Approved) implies (len(state.approved) >= threshold)
+}
+handler reject (signer : Pubkey) (cutoff : U64) {
+  requires state.status is .Active else NotActive
+  modifies [status, rejected, approved]
+  ensures (state.status is .Rejected) implies (len(state.rejected) >= cutoff)
+}
+handler cancel (signer : Pubkey) (threshold : U64) {
+  requires state.status is .Approved else NotApproved
+  modifies [status, cancelled]
+  ensures (state.status is .Cancelled) implies (len(state.cancelled) >= threshold)
+}

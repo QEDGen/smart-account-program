@@ -1,6 +1,6 @@
 # Smart Account — QEDGen impl-Kani verification
 
-Three properties, each fully generated from a `.qedspec` (State-driven symbolic
+Seven properties, each fully generated from a `.qedspec` (State-driven symbolic
 construction; only the effect / method call is agent-filled) and verified with
 `cargo kani` against the real program. Uses the #182 Solana Kani abstraction
 library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
@@ -9,7 +9,32 @@ library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
 |---|---|---|---|---|
 | **C** Settings well-formedness | `smart_account_settings_mirror.qedspec` | `src/kani_c_settings.rs` | `verify_set_time_lock_…`, `verify_change_threshold_…` | ✅ SUCCESSFUL |
 | **A5b** Proposal vote-exclusivity | `smart_account_proposal_approve.qedspec` | `src/kani_proposal.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
+| **A4** Approve threshold soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
+| **Reject** Reject cutoff soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_reject_impl_ensures_0` | ✅ SUCCESSFUL |
+| **Cancel** Cancel threshold soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_cancel_impl_ensures_0` | ✅ SUCCESSFUL |
 | **F** SpendingLimit decrement safety | `smart_account_spending_limit_decrement.qedspec` | `src/state/policies/utils/kani_gen_spending.rs` (in-module) | `verify_decrement_impl_ensures_0` | ✅ SUCCESSFUL |
+| **C-gate** SpendingLimit allowlist soundness | `smart_account_spending_limit_allowlist.qedspec` | `src/state/policies/implementations/kani_gen_allowlist.rs` (in-module) | `verify_validate_dest_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
+
+**Finding C (async execute skips the SpendingLimit destination allowlist).** The
+allowlist gate `SpendingLimitPolicy::validate_payload` is pure over `(self,
+payload)` — no `AccountInfo`/CPI — so it is Kani-tractable directly. This proof
+machine-checks the gate is **sound**: it admits a destination only when the
+allowlist is empty (open) or explicitly contains it. Finding C is that the ASYNC
+execute path (`transaction_execute.rs` → `policy.execute` → `execute_payload`)
+never invokes this gate, while the sync/create paths do — a missing-call-site
+bug, not a bug in the gate logic. This green proof is the **regression guarantee
+the fixed async path must satisfy** once the gate is wired onto it. (Findings A
+and B are also missing-invocation bugs whose faithful harnesses need symbolic
+`AccountInfo` + `invoke_signed` stubbing / Borsh round-trip modeling, not yet in
+the Kani abstraction library — the live anchor-ts repros remain their evidence.)
+
+A4/Reject/Cancel reconfirm Certora P-10 (`invariant_proposal_active/_rejected`)
+over the REAL `Proposal::{approve,reject,cancel}`: a status flips to a terminal
+vote state ONLY once its vote count reaches the threshold/cutoff. Each `requires`
+pins the pre-state status to a non-terminal value (the methods never re-check
+status before flipping, so an unconstrained already-flipped pre-state is a
+spurious counterexample). These three exercise the `is .Variant` + `len(coll)`
+DSL builtins.
 
 ## Run
 
@@ -17,7 +42,13 @@ library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
     cargo kani --harness verify_set_time_lock_as_authority_impl_ensures_0 --features no-entrypoint -Z stubbing
     cargo kani --harness verify_change_threshold_as_authority_impl_ensures_0 --features no-entrypoint -Z stubbing
     cargo kani --harness verify_approve_impl_ensures_0 --features no-entrypoint -Z stubbing
+    # A4/Reject/Cancel — module-qualified (the A4 `approve` leaf name is shared
+    # with A5b's, in a different module):
+    cargo kani --harness kani_proposal_consensus::verify_approve_impl_ensures_0 --features no-entrypoint -Z stubbing
+    cargo kani --harness kani_proposal_consensus::verify_reject_impl_ensures_0 --features no-entrypoint -Z stubbing
+    cargo kani --harness kani_proposal_consensus::verify_cancel_impl_ensures_0 --features no-entrypoint -Z stubbing
     cargo kani --harness verify_decrement_impl_ensures_0 --features no-entrypoint -Z stubbing
+    cargo kani --harness verify_validate_dest_impl_ensures_0 --features no-entrypoint -Z stubbing
 
 ## Regenerate a harness scaffold from its spec
 
