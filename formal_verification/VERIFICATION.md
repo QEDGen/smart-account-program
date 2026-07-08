@@ -1,6 +1,6 @@
 # Smart Account — QEDGen impl-Kani verification
 
-Eight properties (nine proofs), each fully generated from a `.qedspec` (State-driven symbolic
+Nine properties (ten proofs), each fully generated from a `.qedspec` (State-driven symbolic
 construction; only the effect / method call is agent-filled) and verified with
 `cargo kani` against the real program. Uses the #182 Solana Kani abstraction
 library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
@@ -14,6 +14,7 @@ library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
 | **Reject** Reject cutoff soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_reject_impl_ensures_0` | ✅ SUCCESSFUL |
 | **Cancel** Cancel threshold soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_cancel_impl_ensures_0` | ✅ SUCCESSFUL |
 | **F** SpendingLimit decrement safety | `smart_account_spending_limit_decrement.qedspec` | `src/state/policies/utils/kani_gen_spending.rs` (in-module) | `verify_decrement_impl_ensures_0` | ✅ SUCCESSFUL |
+| **F-reset** SpendingLimit reset_if_needed panic-freedom | `smart_account_spending_limit_reset.qedspec` | `src/state/policies/utils/kani_gen_reset.rs` (in-module) | `verify_reset_panic_free` | ✅ SUCCESSFUL (standard periods) |
 | **C-gate** SpendingLimit allowlist soundness | `smart_account_spending_limit_allowlist.qedspec` | `src/state/policies/implementations/kani_gen_allowlist.rs` (in-module) | `verify_validate_dest_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
 
 **Finding C (async execute skips the SpendingLimit destination allowlist).** The
@@ -53,6 +54,21 @@ DSL builtins.
     # A5a — guard-enforcement (reject) + ensures, module-qualified:
     cargo kani --harness kani_proposal_dedup::verify_approve_rejects --features no-entrypoint -Z stubbing
     cargo kani --harness kani_proposal_dedup::verify_approve_impl_ensures_0 --features no-entrypoint -Z stubbing
+    cargo kani --harness verify_reset_panic_free --features no-entrypoint -Z stubbing
+
+**F-reset (`reset_if_needed` panic-freedom).** The method does
+`checked_sub/div/mul/add(…).unwrap()` on period arithmetic; the harness
+(`pragma kani_panic_free`) calls it and lets Kani's built-in unwrap/overflow/
+division checks verify it can't abort. Scoped to the **standard** periods
+(OneTime/Daily/Weekly/Monthly), under the emergent precondition
+`0 <= usage.last_reset <= current_timestamp` — a real on-chain invariant
+(`last_reset` is a timestamp initialized to `start ≥ 0` and only ever advanced to
+`≤ now`) that must be assumed explicitly because `invariant()` itself `.unwrap()`s
+`expiration` and so panics on fully-symbolic input. **Remaining tail:**
+`PeriodV2::Custom(i64)` — its panic-freedom (a `checked_div` by zero iff
+`Custom(0)`) depends on the `Custom period > 0` invariant clause, which needs a
+non-panicking way to assume it (a tuple-variant `is .Custom` guard); tracked
+separately.
 
 ## Regenerate a harness scaffold from its spec
 

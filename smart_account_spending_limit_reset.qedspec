@@ -1,0 +1,38 @@
+spec SpendingLimitResetPanicFree
+pragma state_struct = SpendingLimitV2
+pragma state_module = state::policies::utils::spending_limit_v2
+pragma state_invariant = none
+pragma kani_panic_free = on
+// F — `SpendingLimitV2::reset_if_needed` panic-freedom. The method does
+// `checked_sub/div/mul/add(...).unwrap()` on period arithmetic. Under the
+// standard (non-Custom) periods, `to_seconds()` is a fixed positive constant so
+// the `checked_div` can't divide by zero, and `periods_passed * reset_period <=
+// passed` bounds the mul/add. The one remaining unwrap — `checked_sub(last_reset)`
+// — underflows only if `last_reset > current_timestamp`, which never happens
+// on-chain (last_reset is initialized to `start <= now` and only ever advanced
+// to `<= now`); we assume that emergent precondition via `requires`. Kani's
+// built-in checks then verify the call cannot abort.
+//
+// NOTE: `PeriodV2::Custom(i64)` is omitted here — its panic-freedom depends on
+// the `invariant()` (Custom period must be > 0, else `checked_div` by zero), and
+// `invariant()` itself panics on fully-symbolic input (it `.unwrap()`s
+// `expiration`), so it can't be assumed directly. That case needs a
+// non-panicking precondition path (tracked separately).
+type PeriodV2
+  | OneTime
+  | Daily
+  | Weekly
+  | Monthly
+type TimeConstraints = { start : I64, expiration : Option I64, period : PeriodV2, accumulate_unused : Bool }
+type QuantityConstraints = { max_per_period : U64, max_per_use : U64, enforce_exact_quantity : Bool }
+type UsageState = { remaining_in_period : U64, last_reset : I64 }
+state {
+  mint                 : Pubkey,
+  time_constraints     : TimeConstraints,
+  quantity_constraints : QuantityConstraints,
+  usage                : UsageState,
+}
+handler reset (current_timestamp : I64) {
+  requires state.usage.last_reset >= 0 and current_timestamp >= state.usage.last_reset else NegativeElapsed
+  modifies [usage]
+}
