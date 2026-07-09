@@ -1,0 +1,23 @@
+spec HookAuthorityGuard
+pragma state_struct = ProgramInteractionPolicy
+pragma state_module = state::policies::implementations::program_interaction
+pragma state_invariant = none
+pragma kani_vec_empty = instructions_constraints
+pragma kani_vec_empty = spending_limits
+pragma kani_option_none = pre_hook
+pragma harness_use = crate::HOOK_AUTHORITY_PUBKEY
+pragma harness_use = crate::state::policies::policy_core::traits::PolicyTrait
+type AccountConstraintType | Pubkey of Vec Pubkey
+type AccountConstraint = { account_index : U8, account_constraint : AccountConstraintType, owner : Option Pubkey }
+type Hook = { num_extra_accounts : U8, account_constraints : Vec AccountConstraint, instruction_data : Vec U8, program_id : Pubkey, pass_inner_instructions : Bool }
+state {
+  account_index : U8,
+  instructions_constraints : Vec InstructionConstraint,
+  pre_hook : Option Hook,
+  post_hook : Option Hook,
+  spending_limits : Vec SpendingLimitV2,
+}
+handler validate (dummy : U8) {
+  modifies [account_index]
+  ensures (match state.post_hook with | Some h => not (exists c in h.account_constraints, (match c.account_constraint with | Pubkey pks => contains(pks, HOOK_AUTHORITY_PUBKEY) | _ => false)) | None => true)
+}

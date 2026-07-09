@@ -1,0 +1,19 @@
+spec ProposalApproveExclusivity
+pragma state_struct = Proposal
+pragma state_invariant = none
+pragma kani_stub_clock = clock
+type ProposalStatus
+  | Draft of { timestamp : I64 }
+  | Active of { timestamp : I64 }
+  | Approved of { timestamp : I64 }
+type Error | NotRejected
+state {
+  settings : Pubkey, transaction_index : U64, rent_collector : Pubkey,
+  status : ProposalStatus, bump : U8,
+  approved : Vec Pubkey, rejected : Vec Pubkey, cancelled : Vec Pubkey,
+}
+handler approve (signer : Pubkey) (threshold : U64) {
+  requires contains(state.rejected, signer) else NotRejected
+  modifies [approved, rejected]
+  ensures contains(state.approved, signer) and not contains(state.rejected, signer)
+}

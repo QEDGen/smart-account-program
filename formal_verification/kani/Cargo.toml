@@ -1,0 +1,15 @@
+# Standalone Kani harness crate for class C (Settings well-formedness).
+# `[workspace]` (empty) opts this crate OUT of the parent Anchor workspace so
+# `cargo kani` resolves it independently.
+[package]
+name = "smart-account-kani-c"
+version = "0.0.0"
+edition = "2021"
+
+[workspace]
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+squads-smart-account-program = { path = "../../programs/squads_smart_account_program", default-features = false, features = ["no-entrypoint"] }

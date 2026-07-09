@@ -220,3 +220,326 @@ pub enum ProposalStatus {
     /// Proposal has been cancelled.
     Cancelled { timestamp: i64 },
 }
+
+// =============================================================================
+// AUDIT REPRODUCER — `cancel_proposal` minority veto of an Approved transaction
+// =============================================================================
+// `Proposal::cancel` (above) flips status to `Cancelled` once `cancelled.len() >=
+// threshold`, and never checks that a canceller previously approved. The
+// instruction guard (`proposal_vote.rs::validate`, Vote arm) only requires
+// status == Approved + `Permission::Vote` — NOT prior approval. So a
+// threshold-sized faction that did not approve (or actively rejected) can veto a
+// quorum-approved transaction before it executes.
+//
+// Maps to SECURITY.md "Loss of Availability / freeze a user's ability to claim
+// funds" in spirit (liveness/griefing — no theft). May be intentional (close to
+// the documented Squads cancel model); this reproduces the mechanism so intent
+// can be confirmed / pinned as an invariant.
+//
+//   cargo test -p squads-smart-account-program cancel_minority_veto
+#[cfg(test)]
+mod cancel_minority_veto_repro {
+    use super::*;
+    use anchor_lang::solana_program::program_stubs::{set_syscall_stubs, SyscallStubs};
+    use std::sync::Once;
+
+    struct FixedClock;
+    impl SyscallStubs for FixedClock {
+        fn sol_get_clock_sysvar(&self, var_addr: *mut u8) -> u64 {
+            let clock = Clock {
+                slot: 1,
+                epoch_start_timestamp: 0,
+                epoch: 0,
+                leader_schedule_epoch: 0,
+                unix_timestamp: 1_700_000_000,
+            };
+            unsafe {
+                *(var_addr as *mut Clock) = clock;
+            }
+            0
+        }
+    }
+    static CLOCK_STUB: Once = Once::new();
+    fn ensure_clock() {
+        CLOCK_STUB.call_once(|| {
+            set_syscall_stubs(Box::new(FixedClock));
+        });
+    }
+
+    #[test]
+    fn cancel_minority_veto_non_approvers_can_cancel_approved() {
+        ensure_clock();
+        let threshold = 2usize;
+
+        // A proposal the multisig has APPROVED (approvers a1, a2 reached threshold).
+        let a1 = Pubkey::new_unique();
+        let a2 = Pubkey::new_unique();
+        let mut proposal = Proposal {
+            settings: Pubkey::new_unique(),
+            transaction_index: 1,
+            rent_collector: Pubkey::new_unique(),
+            status: ProposalStatus::Approved {
+                timestamp: 1_699_000_000,
+            },
+            bump: 255,
+            approved: vec![a1, a2],
+            rejected: vec![],
+            cancelled: vec![],
+        };
+
+        // A DIFFERENT faction (neither of whom approved) cancels it.
+        let c1 = Pubkey::new_unique();
+        let c2 = Pubkey::new_unique();
+        assert!(!proposal.approved.contains(&c1) && !proposal.approved.contains(&c2));
+
+        proposal.cancel(c1, threshold).unwrap();
+        proposal.cancel(c2, threshold).unwrap();
+
+        assert!(
+            matches!(proposal.status, ProposalStatus::Cancelled { .. }),
+            "REPRODUCED: a threshold-sized faction of NON-approvers cancelled a \
+             quorum-approved transaction. `Proposal::cancel` never checks that a \
+             canceller previously approved."
+        );
+    }
+}
+
+// =============================================================================
+// A4 — approve threshold soundness (Kani). `Proposal::approve` sets status to
+// `Approved` only when `approved.len() >= threshold`. Verifies the REAL
+// `Proposal::approve` against a symbolic proposal: post-approve,
+// status == Approved  ⟹  approved.len() >= threshold. Preserve property
+// (reconfirms Certora P-10 `invariant_proposal_active`) — expected GREEN.
+//
+//   cargo kani -Z stubbing --harness \
+//     state::proposal::approve_kani::approve_sets_approved_only_at_threshold \
+//     --no-default-features --features no-entrypoint
+// =============================================================================
+#[cfg(kani)]
+mod approve_kani {
+    use super::*;
+    use anchor_lang::solana_program::program_error::ProgramError;
+    #[allow(unused_imports)]
+    use anchor_lang::solana_program::sysvar::Sysvar;
+
+    fn stub_clock_get() -> core::result::Result<Clock, ProgramError> {
+        Ok(Clock {
+            slot: 1,
+            epoch_start_timestamp: 0,
+            epoch: 0,
+            leader_schedule_epoch: 0,
+            unix_timestamp: 1_700_000_000,
+        })
+    }
+
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn approve_sets_approved_only_at_threshold() {
+        // Symbolic prior-approval count over sorted distinct keys, + threshold.
+        let n: usize = kani::any();
+        kani::assume(n <= 3);
+        let keys = [
+            Pubkey::new_from_array([1u8; 32]),
+            Pubkey::new_from_array([2u8; 32]),
+            Pubkey::new_from_array([3u8; 32]),
+        ];
+        let mut approved = Vec::with_capacity(3);
+        let mut i = 0;
+        while i < n {
+            approved.push(keys[i]);
+            i += 1;
+        }
+        let threshold: usize = kani::any();
+        kani::assume(threshold >= 1 && threshold <= 4);
+
+        // A signer NOT already approved (distinct, sorts last) → it inserts.
+        let signer = Pubkey::new_from_array([9u8; 32]);
+
+        let mut p = Proposal {
+            settings: Pubkey::new_from_array([0u8; 32]),
+            transaction_index: 0,
+            rent_collector: Pubkey::new_from_array([0u8; 32]),
+            status: ProposalStatus::Active { timestamp: 0 }, // not yet Approved
+            bump: 0,
+            approved,
+            rejected: Vec::new(),
+            cancelled: Vec::new(),
+        };
+
+        let res = p.approve(signer, threshold);
+        if res.is_ok() {
+            // Threshold soundness: status flips to Approved ONLY when the
+            // approval count actually reached the threshold.
+            if matches!(p.status, ProposalStatus::Approved { .. }) {
+                assert!(
+                    p.approved.len() >= threshold,
+                    "status == Approved implies approved.len() >= threshold"
+                );
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Consensus voting-registration core (Kani). Reconfirms Certora P-10
+// (invariant_proposal_active / _rejected) over the REAL `Proposal` methods:
+// reject/cancel are threshold-sound, and voting is dedup'd + exclusive.
+// Expected GREEN.
+//
+//   cargo kani -Z stubbing --no-default-features --features no-entrypoint \
+//     --harness reject_sets_rejected_only_at_cutoff \
+//     --harness cancel_sets_cancelled_only_at_threshold \
+//     --harness approve_rejects_duplicate \
+//     --harness approve_clears_prior_rejection
+// =============================================================================
+#[cfg(kani)]
+mod proposal_consensus_kani {
+    use super::*;
+    use anchor_lang::solana_program::program_error::ProgramError;
+    #[allow(unused_imports)]
+    use anchor_lang::solana_program::sysvar::Sysvar;
+
+    fn stub_clock_get() -> core::result::Result<Clock, ProgramError> {
+        Ok(Clock {
+            slot: 1,
+            epoch_start_timestamp: 0,
+            epoch: 0,
+            leader_schedule_epoch: 0,
+            unix_timestamp: 1_700_000_000,
+        })
+    }
+
+    fn base_proposal(
+        status: ProposalStatus,
+        approved: Vec<Pubkey>,
+        rejected: Vec<Pubkey>,
+        cancelled: Vec<Pubkey>,
+    ) -> Proposal {
+        Proposal {
+            settings: Pubkey::new_from_array([0u8; 32]),
+            transaction_index: 0,
+            rent_collector: Pubkey::new_from_array([0u8; 32]),
+            status,
+            bump: 0,
+            approved,
+            rejected,
+            cancelled,
+        }
+    }
+
+    /// A sorted, distinct prefix of length `n` (≤ 3) — a valid `binary_search`
+    /// input, so a distinct `[9; 32]` signer sorts last and inserts.
+    fn sorted_prefix(n: usize) -> Vec<Pubkey> {
+        let keys = [
+            Pubkey::new_from_array([1u8; 32]),
+            Pubkey::new_from_array([2u8; 32]),
+            Pubkey::new_from_array([3u8; 32]),
+        ];
+        let mut v = Vec::with_capacity(3);
+        let mut i = 0;
+        while i < n {
+            v.push(keys[i]);
+            i += 1;
+        }
+        v
+    }
+
+    /// Reject soundness: status flips to `Rejected` only at the cutoff.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn reject_sets_rejected_only_at_cutoff() {
+        let n: usize = kani::any();
+        kani::assume(n <= 3);
+        let cutoff: usize = kani::any();
+        kani::assume(cutoff >= 1 && cutoff <= 4);
+        let signer = Pubkey::new_from_array([9u8; 32]);
+        let mut p = base_proposal(
+            ProposalStatus::Active { timestamp: 0 },
+            Vec::new(),
+            sorted_prefix(n),
+            Vec::new(),
+        );
+        let res = p.reject(signer, cutoff);
+        if res.is_ok() && matches!(p.status, ProposalStatus::Rejected { .. }) {
+            assert!(
+                p.rejected.len() >= cutoff,
+                "status == Rejected implies rejected.len() >= cutoff"
+            );
+        }
+    }
+
+    /// Cancel soundness: status flips to `Cancelled` only at the threshold.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn cancel_sets_cancelled_only_at_threshold() {
+        let n: usize = kani::any();
+        kani::assume(n <= 3);
+        let threshold: usize = kani::any();
+        kani::assume(threshold >= 1 && threshold <= 4);
+        let signer = Pubkey::new_from_array([9u8; 32]);
+        let mut p = base_proposal(
+            ProposalStatus::Approved { timestamp: 0 },
+            Vec::new(),
+            Vec::new(),
+            sorted_prefix(n),
+        );
+        let res = p.cancel(signer, threshold);
+        if res.is_ok() && matches!(p.status, ProposalStatus::Cancelled { .. }) {
+            assert!(
+                p.cancelled.len() >= threshold,
+                "status == Cancelled implies cancelled.len() >= threshold"
+            );
+        }
+    }
+
+    /// A5a — no double approval: re-approving an already-approved signer errors
+    /// and leaves the approved set unchanged.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn approve_rejects_duplicate() {
+        let signer = Pubkey::new_from_array([2u8; 32]);
+        // `signer` is already present (sorted: [1] < [2]).
+        let approved = vec![Pubkey::new_from_array([1u8; 32]), signer];
+        let mut p = base_proposal(
+            ProposalStatus::Active { timestamp: 0 },
+            approved,
+            Vec::new(),
+            Vec::new(),
+        );
+        let before = p.approved.len();
+        let res = p.approve(signer, 99);
+        assert!(res.is_err(), "re-approving an already-approved signer must error");
+        assert!(
+            p.approved.len() == before,
+            "a rejected duplicate must not change the approved set"
+        );
+    }
+
+    /// A5b — vote exclusivity: approving clears a prior rejection (a signer is
+    /// never counted in both `approved` and `rejected`).
+    #[kani::proof]
+    #[kani::unwind(40)]
+    #[kani::stub(anchor_lang::solana_program::clock::Clock::get, stub_clock_get)]
+    fn approve_clears_prior_rejection() {
+        let signer = Pubkey::new_from_array([9u8; 32]);
+        let mut p = base_proposal(
+            ProposalStatus::Active { timestamp: 0 },
+            Vec::new(),
+            vec![signer],
+            Vec::new(),
+        );
+        // High threshold so the status doesn't flip — isolate the exclusivity effect.
+        let res = p.approve(signer, 99);
+        if res.is_ok() {
+            assert!(p.approved.contains(&signer), "approve records the approval");
+            assert!(
+                !p.rejected.contains(&signer),
+                "approve clears the prior rejection (no double-vote)"
+            );
+        }
+    }
+}

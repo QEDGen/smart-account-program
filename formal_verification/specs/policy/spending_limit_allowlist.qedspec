@@ -1,0 +1,45 @@
+spec SpendingLimitAllowlist
+pragma state_struct = SpendingLimitPolicy
+pragma state_module = state::policies::implementations::spending_limit_policy
+pragma state_invariant = none
+// #183/G17b: the State mirrors types from two private sibling modules
+// (SpendingLimitV2 & co. in policies::utils; PolicyTrait/PolicyExecutionContext
+// in policy_core) that `use super::*` can't reach — name them here so the
+// generated harness resolves without hand-added imports.
+pragma harness_use = crate::state::policies::utils::spending_limit_v2::*
+pragma harness_use = crate::state::policies::policy_core::traits::*
+// Finding C (async execute skips the SpendingLimit destination allowlist).
+// The allowlist gate `SpendingLimitPolicy::validate_payload` is pure over
+// (self, payload) — no AccountInfo/CPI — so it is Kani-tractable directly.
+// This proves the gate is SOUND: it admits a destination only when the
+// allowlist is empty (open) or explicitly contains it. Finding C is that the
+// ASYNC execute path (`transaction_execute.rs` → `policy.execute` →
+// `execute_payload`) never invokes this gate, while the sync/create paths do;
+// once the fix wires the gate onto the async path, THIS is the property that
+// path must satisfy (a green regression guarantee).
+//
+// `spending_limit` is mirrored only so the State-driven ctor can build the
+// real `SpendingLimitPolicy`; `validate_payload` never reads it.
+type PeriodV2
+  | OneTime
+  | Daily
+  | Weekly
+  | Monthly
+type TimeConstraints = { start : I64, expiration : Option I64, period : PeriodV2, accumulate_unused : Bool }
+type QuantityConstraints = { max_per_period : U64, max_per_use : U64, enforce_exact_quantity : Bool }
+type UsageState = { remaining_in_period : U64, last_reset : I64 }
+type SpendingLimitV2 = {
+  mint : Pubkey,
+  time_constraints : TimeConstraints,
+  quantity_constraints : QuantityConstraints,
+  usage : UsageState,
+}
+state {
+  source_account_index : U8,
+  destinations : Vec Pubkey,
+  spending_limit : SpendingLimitV2,
+}
+handler validate_dest (destination : Pubkey) {
+  modifies []
+  ensures (len(state.destinations) == 0) or contains(state.destinations, destination)
+}

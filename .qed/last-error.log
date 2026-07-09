@@ -1,0 +1,4 @@
+command: qedgen spec
+timestamp: 2026-06-02T08:40:12.152239000Z
+
+missing field `metadata` at line 3966 column 1

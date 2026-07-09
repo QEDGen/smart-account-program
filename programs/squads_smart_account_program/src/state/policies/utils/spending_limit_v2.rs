@@ -406,6 +406,153 @@ mod tests {
         assert!(policy.is_active(now - 100_000).is_err()); // before start
         assert!(policy.is_active(now + 200_000).is_err()); // after expiration
     }
+
+    // =========================================================================
+    // AUDIT REPRODUCER — PolicyUpdate skips the accumulate_unused start-bump
+    // =========================================================================
+    // settings.rs PolicyCreate (lines 498-509) bumps an accumulate_unused limit's
+    // `start` to `now` when `start < now`, "to avoid unintended accumulated usage",
+    // so `to_policy_state` records `last_reset = now`. PolicyUpdate (lines 611-614)
+    // does NOT bump — `to_policy_state` records `last_reset = start` (the past
+    // value). The next `reset_if_needed(now)` then accumulates every elapsed period
+    // at once. This contrasts the two resulting states for identical intent.
+    //
+    //   cargo test -p squads-smart-account-program accumulate_retroactive
+    #[test]
+    fn repro_policy_update_accumulate_retroactive_lump() {
+        let day = 24 * 60 * 60;
+        let start = 1_000_000; // the policy's original (past) start
+        let now = start + 10 * day; // first use happens 10 periods later
+        let max_per_period = 100u64;
+        let expiration = Some(start + 365 * day);
+
+        // CREATE path: start is bumped to `now`, so last_reset == now.
+        let mut created = SpendingLimitV2 {
+            mint: Pubkey::default(),
+            time_constraints: make_time_constraints(PeriodV2::Daily, true, now, expiration),
+            quantity_constraints: make_quantity_constraints(max_per_period, 0, false),
+            usage: make_usage_state(max_per_period, now),
+        };
+        created.reset_if_needed(now);
+        assert_eq!(
+            created.usage.remaining_in_period, max_per_period,
+            "create path: only one period is available on first use"
+        );
+
+        // UPDATE path: start is NOT bumped, so last_reset == the past start.
+        let mut updated = SpendingLimitV2 {
+            mint: Pubkey::default(),
+            time_constraints: make_time_constraints(PeriodV2::Daily, true, start, expiration),
+            quantity_constraints: make_quantity_constraints(max_per_period, 0, false),
+            usage: make_usage_state(max_per_period, start),
+        };
+        updated.reset_if_needed(now);
+
+        assert_eq!(
+            updated.usage.remaining_in_period,
+            max_per_period * 11, // 100 fresh + 100 * 10 accumulated periods
+            "REPRODUCED: PolicyUpdate of an accumulate_unused limit with a past start \
+             unlocks 11 periods' worth on first use, vs 1 via the create path. The \
+             create-time start-bump (settings.rs:498-509) is missing on the update path \
+             (settings.rs:611-614)."
+        );
+        assert!(
+            updated.usage.remaining_in_period >= created.usage.remaining_in_period * 10,
+            "update path unlocks an order of magnitude more than create for identical intent"
+        );
+    }
+}
+
+// =============================================================================
+// F — arithmetic safety (Kani). SpendingLimitV2 accounting must not panic.
+//   cargo kani -Z stubbing --no-default-features --features no-entrypoint \
+//     --harness decrement_safe_under_precondition \
+//     --harness reset_if_needed_panic_free
+// =============================================================================
+#[cfg(kani)]
+mod arithmetic_kani {
+    use super::*;
+    use anchor_lang::prelude::Pubkey;
+
+    fn base_limit(period: PeriodV2, accumulate: bool, remaining: u64, last_reset: i64) -> SpendingLimitV2 {
+        SpendingLimitV2 {
+            mint: Pubkey::new_from_array([0u8; 32]),
+            time_constraints: TimeConstraints {
+                start: 0,
+                expiration: None,
+                period,
+                accumulate_unused: accumulate,
+            },
+            quantity_constraints: QuantityConstraints {
+                max_per_period: 1_000, // non-zero → invariant() ok
+                max_per_use: 0,
+                enforce_exact_quantity: false,
+            },
+            usage: UsageState {
+                remaining_in_period: remaining,
+                last_reset,
+            },
+        }
+    }
+
+    /// `decrement` is `checked_sub().unwrap()`; safe exactly under its caller's
+    /// precondition `amount <= remaining` (`check_amount`). Green.
+    #[kani::proof]
+    fn decrement_safe_under_precondition() {
+        let remaining: u64 = kani::any();
+        let amount: u64 = kani::any();
+        kani::assume(amount <= remaining);
+        let mut s = base_limit(PeriodV2::Monthly, false, remaining, 0);
+        s.decrement(amount);
+        assert!(s.usage.remaining_in_period == remaining - amount);
+    }
+
+    /// `reset_if_needed` must not panic on a VALID (invariant-passing) limit.
+    /// `period` is symbolic (incl. `Custom(c)`); timestamps bounded to realistic
+    /// values so any panic Kani finds is a genuine one (not a year-2^63 overflow).
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn reset_if_needed_panic_free() {
+        // Symbolic period, non-accumulate (isolates reset_if_needed's own math).
+        let tag: u8 = kani::any();
+        kani::assume(tag <= 4);
+        let c: i64 = kani::any();
+        kani::assume(c >= 0 && c <= 1_000_000_000); // a plausible custom period (secs)
+        let period = match tag {
+            0 => PeriodV2::OneTime,
+            1 => PeriodV2::Daily,
+            2 => PeriodV2::Weekly,
+            3 => PeriodV2::Monthly,
+            _ => PeriodV2::Custom(c),
+        };
+        let last_reset: i64 = kani::any();
+        kani::assume(last_reset >= 0 && last_reset <= 4_000_000_000);
+        let remaining: u64 = kani::any();
+        kani::assume(remaining <= 1_000);
+
+        let mut s = base_limit(period, false, remaining, last_reset);
+        kani::assume(s.invariant().is_ok()); // valid pre-state
+
+        let now: i64 = kani::any();
+        kani::assume(now >= last_reset && now <= 8_000_000_000);
+        // Kani checks reset_if_needed for div-by-zero / overflow / unwrap-None panics.
+        s.reset_if_needed(now);
+    }
+
+    /// The invariant is load-bearing for `reset_if_needed`'s arithmetic
+    /// safety: a `Custom(0)` period would make `checked_div(reset_period)`
+    /// panic, so `invariant()` rejects it (`seconds > 0`, line 268-274).
+    /// This is why `reset_if_needed_panic_free` (which assumes a valid limit)
+    /// is sound. Green.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn invariant_rejects_zero_custom_period() {
+        let s = base_limit(PeriodV2::Custom(0), false, 500, 0);
+        assert!(
+            s.invariant().is_err(),
+            "a zero-length Custom period must be rejected (guards reset_if_needed's div)"
+        );
+    }
 }
 
 #[cfg(kani)]

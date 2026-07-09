@@ -1,0 +1,100 @@
+// Squads Smart Account — Settings, FAITHFUL STRUCT MIRROR (class C, v2)
+//
+// The v2 the abstracted spec (wellformed.qedspec (sibling)) deferred:
+// a State that mirrors the REAL `#[account] Settings` struct verbatim (all 14
+// fields, real names, incl. `Option<Pubkey>` / `Option<u64>` / `Vec<..>` /
+// `_reserved2`). This is what drives State-driven symbolic construction —
+// `pragma state_struct = Settings` + a fully-generated `symbolic_settings()`
+// ctor for the impl-Kani harness. NOTHING is hand-constructed.
+//
+// Faithful to state/settings.rs (reviewed commit 80bf1f7):
+//   pub struct Settings { seed:u128, settings_authority:Pubkey, threshold:u16,
+//     time_lock:u32, transaction_index:u64, stale_transaction_index:u64,
+//     archival_authority:Option<Pubkey>, archivable_after:u64, bump:u8,
+//     signers:Vec<SmartAccountSigner>, account_utilization:u8,
+//     policy_seed:Option<u64>, _reserved2:u8 }
+//   pub fn invariant(&self) -> Result<()>            (settings.rs:189)
+
+spec SmartAccountSettingsMirror
+
+pragma state_struct = Settings
+
+const MAX_TIME_LOCK = 7776000   // 3 * 30 * 24 * 60 * 60  (settings.rs:19)
+
+// Nested account types, mirrored verbatim.
+type Permissions = { mask : U8 }
+type SmartAccountSigner = {
+  key         : Pubkey,
+  permissions : Permissions,
+}
+
+// The State mirrors `Settings` field-for-field — this is the construction
+// layout for the impl-Kani harness.
+state {
+  seed                    : U128,
+  settings_authority      : Pubkey,
+  threshold               : U16,
+  time_lock               : U32,
+  transaction_index       : U64,
+  stale_transaction_index : U64,
+  archival_authority      : Option Pubkey,
+  archivable_after        : U64,
+  bump                    : U8,
+  signers                 : Vec SmartAccountSigner,
+  account_utilization     : U8,
+  policy_seed             : Option U64,
+  _reserved2              : U8,
+}
+
+type Error
+  | TimeLockExceedsMaxAllowed
+
+/// Set the time lock (controlled smart account). Real handler sets `time_lock`,
+/// invalidates prior transactions (stale := transaction_index), then
+/// `invariant()?` — which bounds `time_lock <= MAX_TIME_LOCK`.
+handler set_time_lock_as_authority (new_time_lock : U32) {
+  auth settings_authority
+
+  accounts {
+    settings           : writable
+    settings_authority : signer
+  }
+
+  requires new_time_lock <= MAX_TIME_LOCK else TimeLockExceedsMaxAllowed
+
+  modifies [time_lock, stale_transaction_index]
+
+  effect {
+    time_lock               := new_time_lock
+    stale_transaction_index := state.transaction_index
+  }
+
+  ensures state.time_lock <= MAX_TIME_LOCK
+      and state.stale_transaction_index <= state.transaction_index
+}
+
+/// Change the signing threshold (controlled smart account). Real handler
+/// (authority_settings_transaction_execute.rs:179-188) sets `threshold`, then
+/// `invalidate_prior_transactions()` (stale := transaction_index), then
+/// `invariant()?`. The anti-lockout guard `threshold <= num_voters` is a count
+/// over the real `signers` Vec — enforced by the `invariant()` gate the harness
+/// runs, not re-stated here (a Vec-count predicate the DSL doesn't express); the
+/// scalar `threshold > 0` conjunct IS asserted.
+handler change_threshold_as_authority (new_threshold : U16) {
+  auth settings_authority
+
+  accounts {
+    settings           : writable
+    settings_authority : signer
+  }
+
+  modifies [threshold, stale_transaction_index]
+
+  effect {
+    threshold               := new_threshold
+    stale_transaction_index := state.transaction_index
+  }
+
+  ensures state.threshold > 0
+      and state.stale_transaction_index <= state.transaction_index
+}

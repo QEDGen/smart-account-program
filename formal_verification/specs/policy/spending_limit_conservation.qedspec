@@ -1,0 +1,108 @@
+// Squads Smart Account — Policy Spending-Limit Conservation (incl. delegation)
+//
+// Pins the invariant the audit found violated by the inverted delegation guard
+// (account_tracking.rs:180). A ProgramInteraction / SpendingLimit policy caps the
+// per-period OUTFLOW of a smart-account token account. Outflow happens two ways:
+//   (1) direct spends through the policy, and
+//   (2) raising the SPL `delegated_amount` — the delegate can extract that later,
+//       OUTSIDE the policy's accounting.
+// Both must debit the SAME per-period budget (`remaining`). The implementation
+// debits (1) but, due to an inverted comparison, lets (2) grow for free.
+//
+// CROWN-JEWEL INVARIANT (property `budget_never_exceeds_limit`):
+//     remaining <= limit
+// together with: BOTH `spend` and `increase_delegation` debit `remaining`.
+//
+// Faithful to: state/policies/utils/spending_limit_v2.rs (`remaining_in_period`)
+//              state/policies/utils/account_tracking.rs  (delegation enforcement)
+
+spec SmartAccountPolicySpendingLimit
+
+type State
+  | Uninitialized
+  | Active of {
+      limit     : U64,   // max_per_period (the configured cap)
+      remaining : U64,   // budget left this period; debited by spends AND delegation increases
+    }
+
+type Error
+  | ZeroLimit
+  | LimitExceeded
+  | MathOverflow
+
+/// Create the spending limit. Creation authorization (settings_authority /
+/// policy-creation quorum) is enforced by the surrounding settings flow and is out
+/// of scope for this conservation model.
+handler create_limit (limit : U64) : State.Uninitialized -> State.Active {
+  permissionless
+
+  accounts {
+    payer : signer, writable
+  }
+
+  requires limit > 0 else ZeroLimit
+
+  effect {
+    limit     := limit
+    remaining := limit
+  }
+}
+
+/// A direct token spend through the policy. Debits the per-period budget.
+handler spend (amount : U64) : State.Active -> State.Active {
+  permissionless
+
+  accounts {
+    spender : signer
+  }
+
+  requires amount <= state.remaining else LimitExceeded
+
+  effect {
+    remaining -= amount
+  }
+}
+
+/// Raising the SPL delegation lets the delegate extract `delta` later, so it MUST
+/// debit the SAME per-period budget as a direct spend. The implementation fails to
+/// do this (inverted guard at account_tracking.rs:180): it lets `delegated` grow
+/// without this debit, so the per-period cap is bypassable.
+handler increase_delegation (delta : U64) : State.Active -> State.Active {
+  permissionless
+
+  accounts {
+    signer : signer
+  }
+
+  requires delta <= state.remaining else LimitExceeded
+
+  effect {
+    remaining -= delta
+  }
+}
+
+/// Period reset restores the full per-period budget.
+handler reset_period : State.Active -> State.Active {
+  permissionless
+
+  accounts {
+    signer : signer
+  }
+
+  effect {
+    remaining := state.limit
+  }
+}
+
+// The per-period budget can never exceed the configured limit, under any sequence
+// of spends, delegation increases, and resets. Because `increase_delegation` debits
+// `remaining` exactly like `spend`, this bounds TOTAL outflow (direct + delegated)
+// to `limit` per period — which the inverted guard at account_tracking.rs:180
+// violates by letting delegation grow without the debit.
+property budget_never_exceeds_limit :
+  state.remaining <= state.limit
+  preserved_by all
+
+cover spend_path [create_limit, spend]
+cover delegate_path [create_limit, increase_delegation]
+cover mixed_path [create_limit, spend, increase_delegation, reset_period]
