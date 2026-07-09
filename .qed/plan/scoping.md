@@ -77,7 +77,7 @@ i.e. `remaining <= limit` with *both* paths debiting `remaining`.
 tracked_delegate.1)` (`account_tracking.rs:180`) asserts `post >= pre`, permitting untracked
 *growth* of `delegated_amount` (comment claims "may decrease"). A delegate extracts that delta
 later, outside the spending-limit accounting. Existing spec:
-`smart_account_policy_spending_limit.qedspec` (`increase_delegation` debits `remaining`; the
+`formal_verification/specs/policy/spending_limit_conservation.qedspec` (`increase_delegation` debits `remaining`; the
 impl does not). Cross-ref the self-check `remaining_in_period <= max_amount`
 (`spending_limit_v2.rs:209-241`).
 

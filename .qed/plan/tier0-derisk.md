@@ -1,6 +1,6 @@
 # Tier 0 de-risk — impl-Kani wiring cost (measured)
 
-Spec: `smart_account_settings_wellformed.qedspec` (class C, 2 scalar mutators).
+Spec: `formal_verification/specs/settings/wellformed.qedspec` (class C, 2 scalar mutators).
 `qedgen check` → clean (0 warn; `auth` binds once `settings_authority` added to State).
 `qedgen codegen --kani-impl` → 2 harnesses in `kani_impl.rs`. Findings below.
 

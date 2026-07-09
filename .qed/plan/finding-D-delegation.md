@@ -54,7 +54,7 @@ Artifacts colocated in `account_tracking.rs`:
 
 ## Correspondence to the qedspec
 
-Matches `smart_account_policy_spending_limit.qedspec` property `budget_never_exceeds_limit`
+Matches `formal_verification/specs/policy/spending_limit_conservation.qedspec` property `budget_never_exceeds_limit`
 (`remaining <= limit`, with `increase_delegation` required to debit `remaining`). The impl
 does not debit the delegation path — which is exactly what these harnesses refute.
 

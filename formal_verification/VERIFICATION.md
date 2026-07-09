@@ -7,15 +7,15 @@ library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
 
 | Property | qedspec | harness | proof(s) | result |
 |---|---|---|---|---|
-| **C** Settings well-formedness | `smart_account_settings_mirror.qedspec` | `src/kani_c_settings.rs` | `verify_set_time_lock_…`, `verify_change_threshold_…` | ✅ SUCCESSFUL |
-| **A5b** Proposal vote-exclusivity | `smart_account_proposal_approve.qedspec` | `src/kani_proposal.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
-| **A5a** No double approval (guard-enforcement) | `smart_account_proposal_dedup.qedspec` | `src/kani_proposal_dedup.rs` | `verify_approve_rejects`, `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL |
-| **A4** Approve threshold soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
-| **Reject** Reject cutoff soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_reject_impl_ensures_0` | ✅ SUCCESSFUL |
-| **Cancel** Cancel threshold soundness | `smart_account_proposal_consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_cancel_impl_ensures_0` | ✅ SUCCESSFUL |
-| **F** SpendingLimit decrement safety | `smart_account_spending_limit_decrement.qedspec` | `src/state/policies/utils/kani_gen_spending.rs` (in-module) | `verify_decrement_impl_ensures_0` | ✅ SUCCESSFUL |
-| **F-reset** SpendingLimit reset_if_needed panic-freedom | `smart_account_spending_limit_reset.qedspec` | `src/state/policies/utils/kani_gen_reset.rs` (in-module) | `verify_reset_panic_free` | ✅ SUCCESSFUL (standard periods) |
-| **C-gate** SpendingLimit allowlist soundness | `smart_account_spending_limit_allowlist.qedspec` | `src/state/policies/implementations/kani_gen_allowlist.rs` (in-module) | `verify_validate_dest_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
+| **C** Settings well-formedness | `specs/settings/mirror.qedspec` | `src/kani_c_settings.rs` | `verify_set_time_lock_…`, `verify_change_threshold_…` | ✅ SUCCESSFUL |
+| **A5b** Proposal vote-exclusivity | `specs/proposal/approve.qedspec` | `src/kani_proposal.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
+| **A5a** No double approval (guard-enforcement) | `specs/proposal/dedup.qedspec` | `src/kani_proposal_dedup.rs` | `verify_approve_rejects`, `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL |
+| **A4** Approve threshold soundness | `specs/proposal/consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_approve_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
+| **Reject** Reject cutoff soundness | `specs/proposal/consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_reject_impl_ensures_0` | ✅ SUCCESSFUL |
+| **Cancel** Cancel threshold soundness | `specs/proposal/consensus.qedspec` | `src/kani_proposal_consensus.rs` | `verify_cancel_impl_ensures_0` | ✅ SUCCESSFUL |
+| **F** SpendingLimit decrement safety | `specs/policy/spending_limit_decrement.qedspec` | `src/state/policies/utils/kani_gen_spending.rs` (in-module) | `verify_decrement_impl_ensures_0` | ✅ SUCCESSFUL |
+| **F-reset** SpendingLimit reset_if_needed panic-freedom | `specs/policy/spending_limit_reset.qedspec` | `src/state/policies/utils/kani_gen_reset.rs` (in-module) | `verify_reset_panic_free` | ✅ SUCCESSFUL (standard periods) |
+| **C-gate** SpendingLimit allowlist soundness | `specs/policy/spending_limit_allowlist.qedspec` | `src/state/policies/implementations/kani_gen_allowlist.rs` (in-module) | `verify_validate_dest_impl_ensures_0` | ✅ SUCCESSFUL (non-vacuous) |
 
 **Finding C (async execute skips the SpendingLimit destination allowlist).** The
 allowlist gate `SpendingLimitPolicy::validate_payload` is pure over `(self,

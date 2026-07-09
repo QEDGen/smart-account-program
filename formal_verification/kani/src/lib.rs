@@ -13,7 +13,7 @@
 // at `threshold == num_voters` — confirming the branch is live.
 //
 // Result (cargo kani, unwind 40): 2 harnesses verified, 0 failures, in ~476s.
-// Correspondence: qedgen spec `smart_account_settings_wellformed.qedspec`,
+// Correspondence: qedgen spec `../../specs/settings/wellformed.qedspec`,
 // property `well_formed`, handlers change_threshold_as_authority /
 // set_time_lock_as_authority.
 

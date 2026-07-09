@@ -1,6 +1,6 @@
 // Squads Smart Account — Settings, FAITHFUL STRUCT MIRROR (class C, v2)
 //
-// The v2 the abstracted spec (smart_account_settings_wellformed.qedspec) deferred:
+// The v2 the abstracted spec (wellformed.qedspec (sibling)) deferred:
 // a State that mirrors the REAL `#[account] Settings` struct verbatim (all 14
 // fields, real names, incl. `Option<Pubkey>` / `Option<u64>` / `Vec<..>` /
 // `_reserved2`). This is what drives State-driven symbolic construction —

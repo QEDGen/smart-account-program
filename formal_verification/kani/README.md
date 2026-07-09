@@ -25,7 +25,7 @@ effect of each mutator + the real `invariant()?` gate, on success:
 - `set_time_lock_as_authority` → `time_lock ≤ MAX_TIME_LOCK`,
   `stale_transaction_index ≤ transaction_index`.
 
-Corresponds to `smart_account_settings_wellformed.qedspec`, property `well_formed`.
+Corresponds to `../specs/settings/wellformed.qedspec`, property `well_formed`.
 
 ## Result
 
