@@ -1501,3 +1501,10 @@ mod tests {
         assert!(calculated_size >= actual_size);
     }
 }
+
+// E-A (HIGH) — hook signs arbitrary CPI as HOOK_AUTHORITY. Guard-enforcement
+// proof: `invariant()` should reject a policy whose hook constrains an account
+// to HOOK_AUTHORITY, but doesn't. Generated from smart_account_hook_authority.qedspec.
+#[cfg(kani)]
+#[path = "hook_authority_kani.rs"]
+mod hook_authority_kani;

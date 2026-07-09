@@ -5,6 +5,13 @@ construction; only the effect / method call is agent-filled) and verified with
 `cargo kani` against the real program. Uses the #182 Solana Kani abstraction
 library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
 
+A **round-2 deep sweep** (below) adds three findings (1 HIGH, 2 MEDIUM), each
+reproduced live against the running program with an anchor-ts harness. The HIGH
+(hook-authority) also carries a generated guard-enforcement Kani harness
+(`hook_authority_kani.rs`); its symbolic close is blocked upstream (CBMC — see
+backlog R2), so the live drain repro is its authoritative evidence. These are
+finding-reproducers, not additions to the ten green machine-checked proofs.
+
 | Property | qedspec | harness | proof(s) | result |
 |---|---|---|---|---|
 | **C** Settings well-formedness | `specs/settings/mirror.qedspec` | `src/kani_c_settings.rs` | `verify_set_time_lock_…`, `verify_change_threshold_…` | ✅ SUCCESSFUL |
@@ -38,6 +45,30 @@ status before flipping, so an unconstrained already-flipped pre-state is a
 spurious counterexample). These three exercise the `is .Variant` + `len(coll)`
 DSL builtins.
 
+## Round-2 deep sweep (live-repro evidence)
+
+A second pass over the whole program (not just the policy module) surfaced three
+more findings, all in the policy module and all reproduced live against the
+running program (production code unchanged). Full mechanism / impact /
+remediation: [`../audits/draft-advisory-policy-findings-round2.md`](../audits/draft-advisory-policy-findings-round2.md).
+
+| # | Finding | Sev | Kani artifact | Live repro |
+|---|---|:--:|---|---|
+| **A** | Hook signs an arbitrary CPI as the global `HOOK_AUTHORITY` | **HIGH** | `specs/policy/hook_authority.qedspec` → `hook_authority_kani.rs` (`verify_validate_impl_ensures_0`, in-module) — guard-enforcement; symbolic close ⚠️ R2-blocked (CBMC) | `tests/suites/instructions/hookAuthorityDrain.ts` — drains a `HOOK_AUTHORITY`-owned token account, no owner signature |
+| **B** | `SettingsChange` policy drops its mutation (no serialize-on-exit) | **MED** | — (remaining-account Borsh round-trip; not a pure-state property) | `tests/suites/instructions/settingsChangePolicy.ts` — success + rent spent, on-chain `Settings` unchanged |
+| **C** | Async execute skips the SpendingLimit destination allowlist | **MED** | C-gate soundness proof above (`verify_validate_dest_impl_ensures_0`) ✅ green — the regression the fixed path must satisfy | `tests/suites/instructions/policyDestinationRecheck.ts` — lands at a removed destination; sync path rejects it |
+
+**Hook-authority (A) — guard-enforcement harness.** `hook_authority_kani.rs`
+encodes the property that `invariant()` should reject a `ProgramInteractionPolicy`
+whose hook constrains an account to `HOOK_AUTHORITY_PUBKEY` — it doesn't (the
+`ProgramInteractionHookAuthorityCannotBePartOfHookAccounts` guard is defined but
+referenced nowhere). The harness is fully generated from `hook_authority.qedspec`
+(state-struct construction, reduced via backlog R1); its symbolic close is blocked
+by an upstream CBMC wall on the nested `Option<Hook{ Vec<AccountConstraint{
+Vec<Pubkey> }> }>` container (backlog R2), so the **live drain repro is the
+authoritative evidence** and the harness stands as the regression the fix must
+satisfy once the guard is wired.
+
 ## Run
 
     cd ../../smart-account-program/programs/squads_smart_account_program
@@ -55,6 +86,21 @@ DSL builtins.
     cargo kani --harness kani_proposal_dedup::verify_approve_rejects --features no-entrypoint -Z stubbing
     cargo kani --harness kani_proposal_dedup::verify_approve_impl_ensures_0 --features no-entrypoint -Z stubbing
     cargo kani --harness verify_reset_panic_free --features no-entrypoint -Z stubbing
+    # E-A hook-authority — guard-enforcement harness (module-qualified). Symbolic
+    # close is R2-blocked (CBMC), so this is the regression shape, not a passing
+    # proof; the live repro below is the evidence:
+    cargo kani --harness hook_authority_kani::verify_validate_impl_ensures_0 --features no-entrypoint -Z stubbing
+
+**Live reproducers (round-2 findings).** All three anchor-ts suites are green on
+the reviewed commit `80bf1f7` with production code unchanged — they drive the real
+instructions via the SDK and assert the vulnerable behavior:
+
+    solana-test-validator --reset --quiet \
+      --bpf-program noopb9bkMVfRPU8AsbpTUg8AQkHtKwMYZiFUjNRtMmV tests/fixtures/noop.so &
+    solana program deploy target/deploy/squads_smart_account_program.so --program-id test-program-keypair.json
+    cp test-program-keypair.json target/deploy/squads_smart_account_program-keypair.json
+    ( cd sdk/smart-account && npx tsc )
+    npx mocha --node-option require=ts-node/register --extension ts -t 1000000 tests/repro_index.ts
 
 **F-reset (`reset_if_needed` panic-freedom).** The method does
 `checked_sub/div/mul/add(…).unwrap()` on period arithmetic; the harness
