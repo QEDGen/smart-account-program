@@ -8,9 +8,11 @@ library (Pubkey Eq/Ord, PDA, logging/CPI stubs) auto-applied by the generator.
 A **round-2 deep sweep** (below) adds three findings (1 HIGH, 2 MEDIUM), each
 reproduced live against the running program with an anchor-ts harness. The HIGH
 (hook-authority) also carries a generated guard-enforcement Kani harness
-(`hook_authority_kani.rs`); its symbolic close is blocked upstream (CBMC — see
-backlog R2), so the live drain repro is its authoritative evidence. These are
-finding-reproducers, not additions to the ten green machine-checked proofs.
+(`hook_authority_kani.rs`) that now CLOSES in Kani (~5s) as a machine-checked
+**falsification** — it finds a valid policy whose hook constrains `HOOK_AUTHORITY`,
+proving the guard is never enforced (drop-suppression cracks the earlier CBMC wall;
+backlog R4 vs R2). The live drain repro carries the impact. These findings are in
+addition to the ten green preservation proofs above.
 
 | Property | qedspec | harness | proof(s) | result |
 |---|---|---|---|---|
@@ -54,7 +56,7 @@ remediation: [`../audits/draft-advisory-policy-findings-round2.md`](../audits/dr
 
 | # | Finding | Sev | Kani artifact | Live repro |
 |---|---|:--:|---|---|
-| **A** | Hook signs an arbitrary CPI as the global `HOOK_AUTHORITY` | **HIGH** | `specs/policy/hook_authority.qedspec` → `hook_authority_kani.rs` (`verify_validate_impl_ensures_0`, in-module) — guard-enforcement; symbolic close ⚠️ R2-blocked (CBMC) | `tests/suites/instructions/hookAuthorityDrain.ts` — drains a `HOOK_AUTHORITY`-owned token account, no owner signature |
+| **A** | Hook signs an arbitrary CPI as the global `HOOK_AUTHORITY` | **HIGH** | `specs/policy/hook_authority.qedspec` → `hook_authority_kani.rs` (`verify_validate_impl_ensures_0`, in-module) — guard-enforcement; ✅ CLOSES as a falsification (counterexample: `invariant()` accepts a `HOOK_AUTHORITY`-constraining hook) | `tests/suites/instructions/hookAuthorityDrain.ts` — drains a `HOOK_AUTHORITY`-owned token account, no owner signature |
 | **B** | `SettingsChange` policy drops its mutation (no serialize-on-exit) | **MED** | — (remaining-account Borsh round-trip; not a pure-state property) | `tests/suites/instructions/settingsChangePolicy.ts` — success + rent spent, on-chain `Settings` unchanged |
 | **C** | Async execute skips the SpendingLimit destination allowlist | **MED** | C-gate soundness proof above (`verify_validate_dest_impl_ensures_0`) ✅ green — the regression the fixed path must satisfy | `tests/suites/instructions/policyDestinationRecheck.ts` — lands at a removed destination; sync path rejects it |
 
@@ -63,11 +65,15 @@ encodes the property that `invariant()` should reject a `ProgramInteractionPolic
 whose hook constrains an account to `HOOK_AUTHORITY_PUBKEY` — it doesn't (the
 `ProgramInteractionHookAuthorityCannotBePartOfHookAccounts` guard is defined but
 referenced nowhere). The harness is fully generated from `hook_authority.qedspec`
-(state-struct construction, reduced via backlog R1); its symbolic close is blocked
-by an upstream CBMC wall on the nested `Option<Hook{ Vec<AccountConstraint{
-Vec<Pubkey> }> }>` container (backlog R2), so the **live drain repro is the
-authoritative evidence** and the harness stands as the regression the fix must
-satisfy once the guard is wired.
+(state-struct construction). It navigates a nested `Option<Hook{ Vec<AccountConstraint{
+Vec<Pubkey> }> }>` container, which earlier OOM'd CBMC (20,322 VCCs) — the blowup was
+the symbolic state's `Vec` *destructor*, not the property. Drop-suppression
+(`ManuallyDrop` the state + by-reference reads; backlog R4) removes that teardown,
+cutting it to 528 VCCs so Kani **closes in ~5s and returns a counterexample**: a
+valid `ProgramInteractionPolicy` whose hook constrains `HOOK_AUTHORITY`. So the
+guard-enforcement property is now **machine-checked FALSE** (per the falsify
+discipline, `FAILED`-with-counterexample is the success signal); it flips to `PASS`
+once the guard is wired — the regression gate. The live drain repro carries the impact.
 
 ## Run
 
@@ -86,9 +92,9 @@ satisfy once the guard is wired.
     cargo kani --harness kani_proposal_dedup::verify_approve_rejects --features no-entrypoint -Z stubbing
     cargo kani --harness kani_proposal_dedup::verify_approve_impl_ensures_0 --features no-entrypoint -Z stubbing
     cargo kani --harness verify_reset_panic_free --features no-entrypoint -Z stubbing
-    # E-A hook-authority — guard-enforcement harness (module-qualified). Symbolic
-    # close is R2-blocked (CBMC), so this is the regression shape, not a passing
-    # proof; the live repro below is the evidence:
+    # E-A hook-authority — guard-enforcement FALSIFICATION (module-qualified).
+    # Closes in ~5s and returns a counterexample (VERIFICATION: FAILED IS the
+    # success signal — the guard-enforcement property is proven FALSE):
     cargo kani --harness hook_authority_kani::verify_validate_impl_ensures_0 --features no-entrypoint -Z stubbing
 
 **Live reproducers (round-2 findings).** All three anchor-ts suites are green on

@@ -72,7 +72,7 @@ fn pk_cmp_abstract(a: &anchor_lang::prelude::Pubkey, b: &anchor_lang::prelude::P
 fn verify_validate_impl_ensures_0() {
     // Symbolic `ProgramInteractionPolicy` — fully generated from the spec's State
     // (every field `kani::any()`).
-    let mut state = symbolic_program_interaction_policy();
+    let mut state = core::mem::ManuallyDrop::new(symbolic_program_interaction_policy());
 
     // Pre-state snapshot — fields the requires/ensures read via `pre.<x>`.
     let pre_account_index = state.account_index;
@@ -84,12 +84,9 @@ fn verify_validate_impl_ensures_0() {
     // whether it succeeded to `ok`.
     let ok: bool = state.invariant().is_ok();
     if ok {
-        // Post-state snapshot.
-        let post_account_index = state.account_index;
-        let post_post_hook = state.post_hook;
         assert!(
-            (match &(post_post_hook) {
-    Option::Some(h) => !((h.account_constraints.iter().any(|c| (match (c.account_constraint).clone() {
+            (match &(state.post_hook) {
+    Option::Some(h) => !((h.account_constraints.iter().any(|c| (match &(c.account_constraint) {
     AccountConstraintType::Pubkey(pks) => pks.contains(&HOOK_AUTHORITY_PUBKEY),
     _ => false,
 })))),
