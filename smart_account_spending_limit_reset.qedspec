@@ -13,15 +13,18 @@ pragma kani_panic_free = on
 // to `<= now`); we assume that emergent precondition via `requires`. Kani's
 // built-in checks then verify the call cannot abort.
 //
-// NOTE: `PeriodV2::Custom(i64)` is omitted here. It is now fully EXPRESSIBLE —
-// add `| Custom of I64` and a variant-payload-binding requires `(match
-// state.time_constraints.period with | Custom s => s > 0 | _ => true)` to rule
-// out the `Custom(0)` div-by-zero (that DSL feature shipped; the invariant can't
-// be assumed because it panics on symbolic input). BUT the Custom case then
-// divides `passed / reset_period` by a SYMBOLIC `i64`, which stalls BOTH the SAT
-// backend (CaDiCaL) and the SMT backend (z3, `pragma kani_solver = z3`) — a
-// solver-tractability wall, not a codegen gap. Closing it needs the division
-// abstracted/bounded (same pattern as the #181 Pubkey-memcmp wall). Tracked.
+// NOTE: `PeriodV2::Custom(i64)` is omitted here — codegen-complete, but a
+// nonlinear-BMC wall. It is fully EXPRESSIBLE (add `| Custom of I64` + the
+// payload-binding requires `match period with | Custom s => s > 0 | _ => true`
+// to rule out the `Custom(0)` div-by-zero), and `pragma kani_abstract_div`
+// abstracts the symbolic `checked_div` that stalled both CaDiCaL and z3 (22 min
+// on that one check). With that, the harness advances PAST the division — but
+// then hits the multiply-back `periods_passed * reset_period` (symbolic × symbolic
+// i64), a SECOND nonlinear wall z3 couldn't clear in ~8 min. Unlike division
+// (whose cost is a sequential divider circuit the contract replaces with a
+// multiply), a multiply's contract IS a multiply, so there's no cheaper
+// abstraction. Closing Custom would need bounding the period's bit-width
+// (weaker) or a fundamentally different multiply treatment. Tracked (G15c).
 type PeriodV2
   | OneTime
   | Daily
